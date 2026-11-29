@@ -25,7 +25,6 @@ import {
   getRoomBedCount,
   getRoomBookingsOnDate,
   getRoomStatusOnDate,
-  checkRoomAllotmentAvailability,
   getDistinctBuildings,
   countEffectivePax
 } from '../services/storage';
@@ -412,23 +411,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
     }
 
     if (selectedZaerToAllot) {
-      // Validate availability
-      const check = checkRoomAllotmentAvailability(
-        room.building,
-        room.roomNumber,
-        selectedZaerToAllot.arrivalDate || dateStr,
-        selectedZaerToAllot.departureDate || dateStr,
-        rooms,
-        reservations,
-        1,
-        selectedZaerToAllot.id
-      );
-
-      if (!check.allowed) {
-        alert(`Cannot allot: ${check.reason}`);
-        return;
-      }
-
+      // A full, blocked or rule-breaking room is not refused here: the app warns and the Admin decides.
       onAllotRoom(selectedZaerToAllot.id, room.building, room.roomNumber);
       setSelectedZaerToAllot(null);
     } else {

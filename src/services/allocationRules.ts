@@ -3,7 +3,7 @@
  *
  * Standing rules (always on, no confirmation):
  *  - KUN HR: Badri 103, 104, 203, 204 and 205 hold the big KUN HR group (20–22 pax) and Badri 107 the small one
- *    (5 pax). No other office may be given any of these rooms.
+ *    (5 pax). The planner gives them to no other office.
  *  - Burhani 409, 410 and G2 stay empty by default. They are used only after someone approves it in a prompt.
  *  - Saifee keeps a few 2-pax rooms for single-gender zaereen: gents (7th floor first) and ladies (1st floor
  *    first). Zaereen of the same gender from different tours or families may share them; gents and ladies never
@@ -11,9 +11,13 @@
  *  - Amatullah Aai Saheba Trust: Saifee, then Badri, then Mohammedi, then Burhani; rooms filled to the last
  *    bed including buffer; grouped by surname instead of family number (see allocationPlanner).
  *
+ * The AI Planner follows these rules strictly. An Admin allotting by hand may override any of them: the manual
+ * check below only returns warnings, the app asks the Admin to confirm, and the override is logged.
+ *
  * The module is pure, so the planner, the manual allot screens and the tests share it.
  */
-import type { Reservation, Room } from '../types';
+import type { Reservation, Room, RoomAllotmentCheck } from '../types';
+import { familyGroups, groupOf } from '../utils/familyGroups';
 
 const lower = (v: unknown) => String(v ?? '').trim().toLowerCase();
 const norm = (v: unknown) => lower(v).replace(/\s+/g, ' ');
@@ -305,63 +309,227 @@ export function parseInstruction(raw: string, ctx: ParseContext): ParseResult {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Manual allotment (outside the planner)
+// Manual allotment by the Admin (outside the planner)
 // ---------------------------------------------------------------------------------------------
 
-export interface ManualRoomCheck {
-  /** The allotment is not allowed. */
-  block?: string;
-  /** The allotment needs a yes in a prompt first. */
-  approval?: { title: string; message: string };
+/**
+ * The AI Planner follows every rule strictly. An Admin allotting by hand may break any of them: the app warns,
+ * names the rule and why the allotment was flagged, and lets the Admin go ahead. Nothing here blocks.
+ */
+export type OverrideRule =
+  | 'reserved-room' | 'approval-room' | 'gender-separation' | 'planner-instruction' | 'venue-priority'
+  | 'room-capacity' | 'same-day-turnover' | 'room-blocked' | 'family-sharing' | 'surname-grouping' | 'other';
+
+export const OVERRIDE_RULE_TITLES: Record<OverrideRule, string> = {
+  'reserved-room': 'Reserved room',
+  'approval-room': 'Room kept free until approved',
+  'gender-separation': 'Gender separation',
+  'planner-instruction': 'Planner instruction',
+  'venue-priority': 'Venue priority',
+  'room-capacity': 'Room capacity',
+  'same-day-turnover': 'Same-day turnover',
+  'room-blocked': 'Blocked room',
+  'family-sharing': 'One family per room',
+  'surname-grouping': 'Surname grouping',
+  other: 'Allocation rule',
+};
+
+export interface RuleWarning {
+  rule: OverrideRule;
+  /** The rule's name, as staff know it. */
+  title: string;
+  /** Why this allotment was flagged, in plain words. */
+  detail: string;
+}
+
+const warn = (rule: OverrideRule, detail: string): RuleWarning => ({ rule, title: OVERRIDE_RULE_TITLES[rule], detail });
+
+const day = (v: unknown) => String(v ?? '').slice(0, 10);
+const arrOf = (r: Reservation) => day(r.arrivalDate || r.arrivalDateTime);
+const depOf = (r: Reservation) => day(r.departureDate || r.departureDateTime) || arrOf(r);
+const nightsOverlap = (a: Reservation, b: Reservation) => arrOf(a) < depOf(b) && arrOf(b) < depOf(a);
+const takesBed = (r: Reservation) => !(parseFloat(String(r.age)) < 3);
+const sameRoom = (r: Pick<Reservation, 'building' | 'roomNumber'>, room: Pick<Room, 'building' | 'roomNumber'>) =>
+  ruleRoomKey(r.building || '', r.roomNumber || '') === ruleRoomKey(room.building, room.roomNumber);
+const names = (list: Reservation[], max = 3) => {
+  const shown = list.slice(0, max).map((r) => r.applicantName).filter(Boolean).join(', ');
+  return list.length > max ? `${shown} +${list.length - max}` : shown;
+};
+const tourOf = (r: Reservation) => lower(r.tourRefNo || r.tourId);
+
+/** Beds a room still has on every night of `members`' stay, counting buffer beds. */
+function freeBedsFor(room: Room, members: Reservation[], others: Reservation[]) {
+  const max = baseBeds(room) + (room.buffer || 0);
+  const taken = others.filter((r) => takesBed(r) && sameRoom(r, room) && members.some((m) => nightsOverlap(m, r))).length;
+  return max - taken;
 }
 
 /**
- * Checks a manual allotment of `members` to `room` against the standing rules and instructions.
- * `reservations` is everyone, used to see who else is in the room on those dates.
+ * A room in one of `buildings` that the rules let these members use and that has a bed for each of them, if any.
+ * Used to flag a venue-priority override only when the preferred venue really had space.
  */
-export function checkManualRoomRules(room: Room | undefined, members: Reservation[], reservations: Reservation[], rooms: Room[], rules: PlannerRules = DEFAULT_PLANNER_RULES): ManualRoomCheck {
-  if (!room || !members.length) return {};
-  const offices = [...new Set(members.map((m) => m.officeName || ''))];
+function roomWithSpace(buildings: string[], members: Reservation[], others: Reservation[], rooms: Room[], rules: PlannerRules) {
+  const need = members.filter(takesBed).length || 1;
+  const reserved = genderRooms(rooms, rules);
+  const kun = members.every((m) => isKunHr(m.officeName));
+  return rooms.find((r) => buildings.some((b) => sameBuilding(b, r.building)) && r.status !== 'blocked' &&
+    !isApprovalRoom(r) && (kun || !isKunHrRoom(r)) && !genderRoomOf(r, reserved) &&
+    !rules.instructions.some((i) => instructionBlocksRoom(i, r) || (i.kind === 'reserve-rooms' && (i.rooms || []).some((x) => sameRoom(x, r)))) &&
+    freeBedsFor(r, members, others) >= need);
+}
+
+/**
+ * Every allocation rule a manual allotment of `members` to `room` breaks, with the reason it was flagged.
+ * `reservations` is everyone else in the app (the members themselves are ignored), used for who shares the room
+ * and whether a preferred venue still has space. Capacity and turnover timing come from availabilityWarnings.
+ */
+export function checkManualRoomRules(room: Room | undefined, members: Reservation[], reservations: Reservation[], rooms: Room[], rules: PlannerRules = DEFAULT_PLANNER_RULES): RuleWarning[] {
+  if (!room || !members.length) return [];
+  const out: RuleWarning[] = [];
+  const ids = new Set(members.map((m) => m.id));
+  const others = reservations.filter((r) => !ids.has(r.id));
+  const offices = [...new Set(members.map((m) => m.officeName || '').filter(Boolean))];
+  const officeText = offices.join(', ') || 'this tour';
   const label = `${room.building} ${room.roomNumber}`;
+  const who = members.length === 1 ? members[0].applicantName : `${members.length} zaereen`;
+  const sharing = others.filter((r) => sameRoom(r, room) && members.some((m) => nightsOverlap(m, r)));
+  const approvedByInstruction = rules.instructions.some((i) => instructionApprovesRoom(i, room));
 
+  if (room.status === 'blocked') {
+    out.push(warn('room-blocked', `${label} is marked blocked (${room.blockedReason || 'maintenance hold'}). Blocked rooms are not given to anyone.`));
+  }
+
+  // Reserved rooms: KUN HR, and rooms a planner instruction keeps for one office.
   if (isKunHrRoom(room) && offices.some((o) => !isKunHr(o))) {
-    return { block: `${label} is reserved for KUN HR. It can't be given to ${offices.filter((o) => !isKunHr(o)).join(', ') || 'another office'}.` };
+    out.push(warn('reserved-room', `${label} is reserved for KUN HR (Badri ${KUN_HR_GROUP_ROOMS.join(', ')} for the big group, ${KUN_HR_SMALL_ROOMS.join(', ')} for the small one). ${offices.filter((o) => !isKunHr(o)).join(', ')} is not KUN HR.`));
+  }
+  const reservedFor = rules.instructions.find((i) => i.kind === 'reserve-rooms' && (i.rooms || []).some((r) => sameRoom(r, room)));
+  if (reservedFor && offices.some((o) => !officeMatches(reservedFor.office, o))) {
+    out.push(warn('reserved-room', `${label} is reserved for ${reservedFor.office} by the planner instruction "${reservedFor.text}". ${officeText} is a different office.`));
+  }
+  if (isApprovalRoom(room) && !approvedByInstruction) {
+    out.push(warn('approval-room', `${APPROVAL_BUILDING} ${APPROVAL_ROOMS.join(', ')} stay empty by default and are used only when required. ${label} has not been approved for use.`));
   }
 
-  const reserved = rules.instructions.find((i) => i.kind === 'reserve-rooms' && (i.rooms || []).some((r) => ruleRoomKey(r.building, r.roomNumber) === ruleRoomKey(room.building, room.roomNumber)));
-  if (reserved && offices.some((o) => !officeMatches(reserved.office, o))) {
-    return { block: `${label} is reserved for ${reserved.office} (planner instruction: "${reserved.text}").` };
-  }
-
+  // Saifee single-gender rooms.
   const g = genderRoomOf(room, genderRooms(rooms, rules));
   if (g) {
-    const ids = new Set(members.map((m) => m.id));
-    const ignoreInfant = (r: Reservation) => !(parseFloat(String(r.age)) < 3);
-    const arr = (r: Reservation) => String(r.arrivalDate || '').slice(0, 10);
-    const dep = (r: Reservation) => String(r.departureDate || '').slice(0, 10) || arr(r);
-    const others = reservations.filter((r) => !ids.has(r.id) && ruleRoomKey(r.building, r.roomNumber) === ruleRoomKey(room.building, room.roomNumber) &&
-      members.some((m) => arr(r) < dep(m) && arr(m) < dep(r)));
-    const people = [...members, ...others].filter(ignoreInfant);
-    const wrong = people.filter((p) => genderLetter(p.gender) !== g);
-    if (wrong.length) {
-      return { block: `${label} is kept for ${g === 'M' ? 'gents' : 'ladies'} only. Gents and ladies never share it (${wrong.map((w) => w.applicantName).slice(0, 3).join(', ')}).` };
+    const word = g === 'M' ? 'gents' : 'ladies';
+    const wrong = [...members, ...sharing].filter(takesBed).filter((p) => genderLetter(p.gender) !== g);
+    if (wrong.length) out.push(warn('gender-separation', `${label} is kept for ${word} only; gents and ladies never share it. ${names(wrong)} ${wrong.length === 1 ? 'is' : 'are'} not ${word}.`));
+    const beds = members.filter(takesBed).length;
+    if (beds > 2 || members.some((m) => m.isSpecialGuest || isKunHr(m.officeName) || isAmatullah(m.officeName))) {
+      out.push(warn('gender-separation', `${label} is one of the Saifee rooms kept for single ${word} (one or two zaereen travelling without family). ${who} ${members.length === 1 ? 'is' : 'are'} not in that group.`));
+    }
+  } else if (sharing.length) {
+    const mixed = [...members, ...sharing].filter(takesBed).map((p) => genderLetter(p.gender)).filter(Boolean);
+    const groups = familyGroups([...members, ...others]);
+    const keyOf = (r: Reservation) => `${tourOf(r)}|${groupOf(groups, r).key}`;
+    const mine = new Set(members.map(keyOf));
+    const strangers = sharing.filter((r) => !mine.has(keyOf(r)));
+    const amatullahOnly = [...members, ...strangers].every((r) => isAmatullah(r.officeName));
+    if (new Set(mixed).size > 1 && strangers.length && !amatullahOnly) {
+      out.push(warn('gender-separation', `Gents and ladies from different families would share ${label} (${names(sharing)} already ${sharing.length === 1 ? 'stays' : 'stay'} there on these dates).`));
     }
   }
 
-  if (isApprovalRoom(room) && !rules.instructions.some((i) => instructionApprovesRoom(i, room))) {
-    return { approval: { title: `Approval needed: ${label}`, message: `${label} is kept unallocated by default and is used only when required. Approve allocating it to ${members.length === 1 ? members[0].applicantName : `${members.length} zaereen`}?` } };
+  // One family per room. KUN HR rooms club KUN HR zaereen, Amatullah is grouped by surname below.
+  if (sharing.length && !g && !(isKunHrRoom(room) && [...members, ...sharing].every((r) => isKunHr(r.officeName)))) {
+    const groups = familyGroups([...members, ...others]);
+    const keyOf = (r: Reservation) => `${tourOf(r)}|${groupOf(groups, r).key}`;
+    const mine = new Set(members.map(keyOf));
+    const strangers = sharing.filter((r) => !mine.has(keyOf(r)));
+    const amatullahOnly = [...members, ...strangers].every((r) => isAmatullah(r.officeName));
+    if (strangers.length && !amatullahOnly) {
+      const otherTour = strangers.some((r) => !members.some((m) => tourOf(m) === tourOf(r)));
+      out.push(warn('family-sharing', `Only one family stays in a room unless staff choose otherwise. ${label} already has ${names(strangers)} (${otherTour ? 'another tour' : `family ${[...new Set(strangers.map((r) => groupOf(groups, r).label))].join(', ')}`}) on these dates.`));
+    }
   }
 
+  // Amatullah Aai Saheba Trust: grouped by surname instead of family number.
+  const amatullah = members.filter((m) => isAmatullah(m.officeName));
+  if (amatullah.length) {
+    const people = [...amatullah, ...sharing.filter((r) => isAmatullah(r.officeName))];
+    const surnames = [...new Set(people.map((p) => surnameOf(p.applicantName)).filter(Boolean))];
+    if (surnames.length > 1) {
+      out.push(warn('surname-grouping', `Amatullah Aai Saheba Trust zaereen are grouped by surname. ${label} would mix ${surnames.slice(0, 4).join(', ')}.`));
+    }
+  }
+
+  // Planner instructions that keep rooms, floors or buildings out of use.
   const blocking = rules.instructions.find((i) => instructionBlocksRoom(i, room));
-  if (blocking) {
-    return { approval: { title: `Planner instruction: ${label}`, message: `Your planner instruction says "${blocking.text}". Allocate ${label} anyway?` } };
+  if (blocking && !approvedByInstruction) {
+    out.push(warn('planner-instruction', `The planner instruction "${blocking.text}" keeps ${label} out of use (${blocking.summary.replace(/\.$/, '')}).`));
   }
-  const avoid = rules.instructions.find((i) => (i.kind === 'office-avoid' || i.kind === 'office-only') && offices.some((o) => officeMatches(i.office, o)) &&
-    (i.kind === 'office-avoid' ? (i.buildings || []).some((b) => sameBuilding(b, room.building)) : !(i.buildings || []).some((b) => sameBuilding(b, room.building))));
-  if (avoid) {
-    return { approval: { title: `Planner instruction: ${label}`, message: `Your planner instruction says "${avoid.text}". Allocate ${label} anyway?` } };
+
+  // Venue priority.
+  for (const office of offices) {
+    for (const i of rules.instructions.filter((x) => officeMatches(x.office, office))) {
+      const inBuildings = (i.buildings || []).some((b) => sameBuilding(b, room.building));
+      if (i.kind === 'office-only' && !inBuildings) {
+        out.push(warn('venue-priority', `The planner instruction "${i.text}" puts ${office} only in ${(i.buildings || []).join(' or ')}. ${room.building} is not one of them.`));
+      }
+      if (i.kind === 'office-avoid' && inBuildings) {
+        out.push(warn('venue-priority', `The planner instruction "${i.text}" keeps ${office} out of ${room.building}.`));
+      }
+      if (i.kind === 'office-prefer' && !inBuildings) {
+        const free = roomWithSpace(i.buildings || [], members, others, rooms, rules);
+        if (free) out.push(warn('venue-priority', `The planner instruction "${i.text}" puts ${office} in ${(i.buildings || []).join(' or ')} first, and ${free.building} ${free.roomNumber} still has space on these dates.`));
+      }
+    }
   }
-  return {};
+  if (amatullah.length) {
+    const rank = AMATULLAH_VENUES.findIndex((v) => sameBuilding(v, room.building));
+    const earlier = rank < 0 ? AMATULLAH_VENUES : AMATULLAH_VENUES.slice(0, rank);
+    const free = earlier.length ? roomWithSpace(earlier, amatullah, others, rooms, rules) : undefined;
+    if (free) {
+      out.push(warn('venue-priority', `Amatullah Aai Saheba Trust fills ${AMATULLAH_VENUES.join(', then ')} in that order. ${free.building} comes before ${room.building} and ${free.building} ${free.roomNumber} still has space on these dates.`));
+    }
+  }
+  const kun = members.filter((m) => isKunHr(m.officeName));
+  if (kun.length && !isKunHrRoom(room)) {
+    const free = rooms.find((r) => isKunHrRoom(r) && r.status !== 'blocked' && freeBedsFor(r, kun, others) >= (kun.filter(takesBed).length || 1));
+    if (free) out.push(warn('venue-priority', `KUN HR stays in its reserved Badri rooms (${KUN_HR_ROOMS.join(', ')}), and ${free.building} ${free.roomNumber} still has space on these dates.`));
+  }
+  const starred = members.filter((m) => m.isSpecialGuest);
+  if (starred.length && !sameBuilding(room.building, 'Burhani')) {
+    out.push(warn('venue-priority', `Starred zaereen (personal requests) always stay in Burhani. ${names(starred)} ${starred.length === 1 ? 'is' : 'are'} starred.`));
+  }
+
+  const seen = new Set<string>();
+  return out.filter((w) => !seen.has(w.detail) && seen.add(w.detail));
+}
+
+/** Capacity and same-day turnover, from the room availability check (run with force so a blocked room is still measured). */
+export function availabilityWarnings(check: RoomAllotmentCheck | undefined, label: string, requestedPax: number): RuleWarning[] {
+  if (!check?.room) return [];
+  const out: RuleWarning[] = [];
+  if (check.isOverPaxLimit) {
+    const who = names(check.occupants);
+    out.push(warn('room-capacity', `${label} sleeps ${check.maxCapacity} at most, buffer beds included. ${check.currentOccupancy} ${check.currentOccupancy === 1 ? 'bed is' : 'beds are'} already taken on these dates${who ? ` (${who})` : ''}, and this allotment adds ${requestedPax}: ${check.currentOccupancy + requestedPax} in ${check.maxCapacity} beds.`));
+  }
+  if (check.hasTimingConflict) {
+    out.push(warn('same-day-turnover', check.timingConflictMessage || `The previous guests in ${label} leave after this arrival on the same day.`));
+  }
+  return out;
+}
+
+/** Sorts planner warning text (allocationPlanner) into the rule it breaks, for the override prompt and log. */
+export function classifyPlannerWarning(text: string): RuleWarning {
+  const t = text.toLowerCase();
+  const rule: OverrideRule =
+    /approval needed|kept free/.test(t) ? 'approval-room'
+    : /reserved for/.test(t) ? 'reserved-room'
+    : /gents|ladies/.test(t) ? 'gender-separation'
+    : /instruction/.test(t) ? 'planner-instruction'
+    : /starred|outside its reserved|amatullah|venue/.test(t) ? 'venue-priority'
+    : /capacity|beds|full/.test(t) ? 'room-capacity'
+    : /leave|arrive|turnover/.test(t) ? 'same-day-turnover'
+    : /blocked/.test(t) ? 'room-blocked'
+    : /surname/.test(t) ? 'surname-grouping'
+    : /shares with|family|tour/.test(t) ? 'family-sharing'
+    : 'other';
+  return warn(rule, text);
 }
 
 // ---------------------------------------------------------------------------------------------

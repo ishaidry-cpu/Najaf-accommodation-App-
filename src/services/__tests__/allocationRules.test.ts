@@ -7,11 +7,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Reservation, Room } from '../../types';
 import {
-  type PlannerOptions, collectUnits, DEFAULT_PLANNER_OPTIONS, learnPatterns, memberIds, planAllocation, roomOptionsFor,
+  type PlannerOptions, collectUnits, DEFAULT_PLANNER_OPTIONS, learnPatterns, manualOverrideWarnings, memberIds, planAllocation, refreshPlan, roomOptionsFor,
 } from '../allocationPlanner';
 import {
-  type PlannerInstruction, type PlannerRules, checkManualRoomRules, DEFAULT_PLANNER_RULES, genderRooms, parseInstruction, surnameOf,
+  type PlannerInstruction, type PlannerRules, availabilityWarnings, checkManualRoomRules, classifyPlannerWarning, DEFAULT_PLANNER_RULES,
+  genderRooms, parseInstruction, surnameOf,
 } from '../allocationRules';
+import { checkRoomAllotmentAvailability } from '../storage';
 import { oneRowPerIts } from '../../utils/deduplication';
 
 const TODAY = '2026-11-21';
@@ -62,7 +64,7 @@ describe('KUN HR rooms', () => {
     assert.deepEqual(new Set(small.map((g) => roomOf(plan, g.id))), new Set(['Badri 107']));
   });
 
-  it('never gives a KUN HR room to another office, even by hand', () => {
+  it('never gives a KUN HR room to another office in the planner; by hand it warns', () => {
     const family = [guest({ family: 'F-1' }), guest({ family: 'F-1', gender: 'Female' }), guest({ family: 'F-1', age: 10 })];
     const kunOnly = BADRI.filter((r) => ['103', '104', '107', '203', '204', '205'].includes(r.roomNumber));
     const plan = planAllocation({ reservations: family, rooms: kunOnly, options: opts(), today: TODAY });
@@ -70,8 +72,9 @@ describe('KUN HR rooms', () => {
     const options = roomOptionsFor(plan.units[0], plan, family, kunOnly, learnPatterns(family, kunOnly));
     assert.ok(options.every((o) => o.blocked && /KUN HR/.test(o.note)));
     const manual = checkManualRoomRules(kunOnly[0], [family[0]], family, kunOnly);
-    assert.match(manual.block!, /reserved for KUN HR/);
-    assert.deepEqual(checkManualRoomRules(kunOnly[0], [guest({ officeName: 'KUN HR' })], [], kunOnly), {});
+    assert.equal(manual[0].rule, 'reserved-room');
+    assert.match(manual[0].detail, /reserved for KUN HR/);
+    assert.deepEqual(checkManualRoomRules(kunOnly[0], [guest({ officeName: 'KUN HR' })], [], kunOnly), []);
   });
 });
 
@@ -87,10 +90,10 @@ describe('Burhani reserved rooms', () => {
     assert.equal(roomOf(approved, couple[0].id), 'Burhani 409');
   });
 
-  it('asks before a manual allotment', () => {
+  it('warns before a manual allotment', () => {
     const check = checkManualRoomRules(rooms[2], [guest()], [], rooms);
-    assert.match(check.approval!.title, /Approval needed: Burhani G2/);
-    assert.equal(check.block, undefined);
+    assert.deepEqual(check.map((w) => w.rule), ['approval-room']);
+    assert.match(check[0].detail, /Burhani G2 has not been approved/);
   });
 });
 
@@ -131,7 +134,8 @@ describe('Saifee single-gender rooms', () => {
     const options = roomOptionsFor(unit, { ...plan, units: [unit], assignments: { [unit.key]: null } }, couple, only, learnPatterns(couple, only));
     assert.ok(options.every((o) => o.blocked));
     const manual = checkManualRoomRules(saifee[3], [couple[1]], [], saifee, withGender);
-    assert.match(manual.block!, /kept for gents only/);
+    assert.equal(manual[0].rule, 'gender-separation');
+    assert.match(manual[0].detail, /kept for gents only/);
   });
 
   it('sends gents to Mohammedi and ladies to Badri when the Saifee rooms are full', () => {
@@ -236,5 +240,105 @@ describe('Zaereen page: one row per ITS', () => {
 
     const upcoming = oneRowPerIts([past, next], TODAY);
     assert.deepEqual(upcoming.rows.map((r) => r.id), [next.id]);
+  });
+});
+
+describe('Manual allotment by the Admin: rules are warnings, never blocks', () => {
+  const rulesOf = (w: { rule: string }[]) => w.map((x) => x.rule).sort();
+  const instruction = (o: Partial<PlannerInstruction>): PlannerInstruction =>
+    ({ id: 'i1', text: 'typed', summary: 'Understood.', kind: 'block-rooms', createdAt: '', ...o });
+
+  it('flags nothing for an ordinary free room', () => {
+    const rooms = [room('Burhani', '301', 4)];
+    assert.deepEqual(checkManualRoomRules(rooms[0], [guest()], [], rooms, rules()), []);
+  });
+
+  it('names a blocked room and a planner instruction', () => {
+    const rooms = [room('Saifee', '101', 2, { status: 'blocked', blockedReason: 'AC repair' })];
+    const blocked = checkManualRoomRules(rooms[0], [guest()], [], rooms, rules({ instructions: [instruction({ text: "Don't allocate Saifee 101", rooms: [{ building: 'Saifee', roomNumber: '101' }] })] }));
+    assert.deepEqual(rulesOf(blocked), ['planner-instruction', 'room-blocked']);
+    assert.match(blocked.find((w) => w.rule === 'room-blocked')!.detail, /AC repair/);
+    assert.match(blocked.find((w) => w.rule === 'planner-instruction')!.detail, /Don't allocate Saifee 101/);
+  });
+
+  it('flags a room another planner instruction reserves for a different office', () => {
+    const rooms = [room('Saifee', '610', 2)];
+    const r = rules({ instructions: [instruction({ kind: 'reserve-rooms', office: 'Fayz Trust Mumbai', text: 'Reserve Saifee 610 for Fayz Trust Mumbai', rooms: [{ building: 'Saifee', roomNumber: '610' }] })] });
+    assert.deepEqual(rulesOf(checkManualRoomRules(rooms[0], [guest({ officeName: 'Other' })], [], rooms, r)), ['reserved-room']);
+    assert.deepEqual(checkManualRoomRules(rooms[0], [guest({ officeName: 'Fayz Trust Mumbai' })], [], rooms, r), []);
+  });
+
+  it('flags venue priority only when the preferred venue still has space', () => {
+    const rooms = [room('Saifee', '301', 2), room('Burhani', '301', 2)];
+    const r = rules({ instructions: [instruction({ kind: 'office-prefer', office: 'Office', buildings: ['Saifee'], text: 'Prefer Saifee for Office' })] });
+    const me = guest();
+    assert.deepEqual(rulesOf(checkManualRoomRules(rooms[1], [me], [], rooms, r)), ['venue-priority']);
+    const full = [guest({ tourRefNo: 'NKERP/TOUR/2026/9', building: 'Saifee', roomNumber: '301' }), guest({ tourRefNo: 'NKERP/TOUR/2026/9', building: 'Saifee', roomNumber: '301' })];
+    assert.deepEqual(checkManualRoomRules(rooms[1], [me], full, rooms, r), []);
+    const only = rules({ instructions: [instruction({ kind: 'office-only', office: 'Office', buildings: ['Saifee'], text: 'Office only in Saifee' })] });
+    assert.deepEqual(rulesOf(checkManualRoomRules(rooms[1], [me], full, rooms, only)), ['venue-priority']);
+  });
+
+  it('flags Amatullah outside its venue order and mixed surnames', () => {
+    const office = 'Amatullah Aai Saheba Trust';
+    const rooms = [room('Saifee', '303', 3), room('Burhani', '301', 4)];
+    const a = guest({ officeName: office, applicantName: 'Hunaid bhai Kitabwala' });
+    const venue = checkManualRoomRules(rooms[1], [a], [], rooms, rules());
+    assert.deepEqual(rulesOf(venue), ['venue-priority']);
+    assert.match(venue[0].detail, /Saifee comes before Burhani/);
+    const other = guest({ officeName: office, applicantName: 'Aliasgar bhai Mhowwala', building: 'Saifee', roomNumber: '303', tourRefNo: a.tourRefNo });
+    const mixed = checkManualRoomRules(rooms[0], [a], [other], rooms, rules());
+    assert.deepEqual(rulesOf(mixed), ['surname-grouping']);
+    assert.match(mixed[0].detail, /Kitabwala, Mhowwala|Mhowwala, Kitabwala/);
+  });
+
+  it('flags a second family in the room, and gents and ladies from different families', () => {
+    const rooms = [room('Burhani', '301', 4)];
+    const there = guest({ family: 'F-9', gender: 'Female', building: 'Burhani', roomNumber: '301' });
+    const same = guest({ family: 'F-9', building: 'Burhani', roomNumber: '' });
+    assert.deepEqual(checkManualRoomRules(rooms[0], [same], [there], rooms, rules()), []);
+    const stranger = guest({ family: 'F-1' });
+    assert.deepEqual(rulesOf(checkManualRoomRules(rooms[0], [stranger], [there], rooms, rules())), ['family-sharing', 'gender-separation']);
+    // Different dates: nobody shares.
+    assert.deepEqual(checkManualRoomRules(rooms[0], [{ ...stranger, arrivalDate: '2026-11-25', departureDate: '2026-11-27' }], [there], rooms, rules()), []);
+  });
+
+  it('flags a starred zair outside Burhani and KUN HR outside its free rooms', () => {
+    const rooms = [...BADRI, room('Burhani', '301', 4)];
+    assert.deepEqual(rulesOf(checkManualRoomRules(rooms[2], [guest({ isSpecialGuest: true })], [], rooms, rules())), ['venue-priority']);
+    assert.deepEqual(rulesOf(checkManualRoomRules(rooms[2], [guest({ officeName: 'KUN HR' })], [], rooms, rules())), ['venue-priority']);
+  });
+
+  it('reports room capacity (buffer included) and same-day turnover from the availability check', () => {
+    const rooms = [room('Burhani', '301', 2, { buffer: 1 })];
+    const there = [1, 2, 3].map(() => guest({ family: 'F-50', building: 'Burhani', roomNumber: '301' }));
+    const check = checkRoomAllotmentAvailability('Burhani', '301', '2026-11-22', '2026-11-25', rooms, there, 1, undefined, true);
+    const w = availabilityWarnings(check, 'Burhani 301', 1);
+    assert.deepEqual(rulesOf(w), ['room-capacity']);
+    assert.match(w[0].detail, /sleeps 3 at most.*4 in 3 beds/);
+    assert.deepEqual(availabilityWarnings(checkRoomAllotmentAvailability('Burhani', '301', '2026-11-22', '2026-11-25', rooms, [], 1, undefined, true), 'Burhani 301', 1), []);
+  });
+
+  it('lets the Admin pick a hard-blocked room in the planner with the rules named, and keeps the override on re-plan', () => {
+    const family = [guest({ family: 'F-1' }), guest({ family: 'F-1', gender: 'Female' })];
+    const kunOnly = BADRI.filter((r) => ['103', '107'].includes(r.roomNumber));
+    const plan = planAllocation({ reservations: family, rooms: kunOnly, options: opts(), today: TODAY });
+    const unit = plan.units[0];
+    const warnings = manualOverrideWarnings(unit, kunOnly[0], plan, family, kunOnly, learnPatterns(family, kunOnly));
+    assert.ok(warnings.length);
+    assert.equal(classifyPlannerWarning(warnings[0]).rule, 'reserved-room');
+    const override = { admin: 'Test Admin', at: '2026-11-21T10:00:00Z', rules: warnings.map(classifyPlannerWarning) };
+    const chosen = { ...plan, assignments: { [unit.key]: { building: 'Badri', roomNumber: '103', reasons: ['Chosen by Test Admin: rule override'], warnings: [], locked: true, override } } };
+    const again = refreshPlan(chosen, { reservations: family, rooms: kunOnly, options: opts(), today: TODAY });
+    assert.equal(roomOf(again, family[0].id), 'Badri 103');
+    assert.deepEqual(again.assignments[unit.key]!.override, override);
+  });
+
+  it('sorts planner warning text into the rule it breaks', () => {
+    assert.equal(classifyPlannerWarning('Burhani 409 is kept free: approval needed').rule, 'approval-room');
+    assert.equal(classifyPlannerWarning('Over capacity: 5 pax in 4 beds').rule, 'room-capacity');
+    assert.equal(classifyPlannerWarning('Gents and ladies never share Saifee 701').rule, 'gender-separation');
+    assert.equal(classifyPlannerWarning('Starred: normally Burhani').rule, 'venue-priority');
+    assert.equal(classifyPlannerWarning('Shares with another tour').rule, 'family-sharing');
   });
 });

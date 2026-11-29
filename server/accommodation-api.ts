@@ -14,6 +14,7 @@ import { applicantChoice, ApprovalError, approvalClient, approvedList, approvedO
   settings as approvalSettings, snapshot as approvalSnapshot } from './nkerp-approvals.js';
 import { normalizeApprovalSettings } from '../src/services/approvalPlanner.js';
 import { recordSlip, SlipError, slips } from './slips.js';
+import { OverrideError, overrides, recordOverrides } from './allocation-overrides.js';
 import { createHash } from 'node:crypto';
 import { EMPTY_DRAFTS, normalizeRoomDraftSettings, type RoomDrafts, updateDrafts } from '../src/services/roomDrafts.js';
 import { todayBaghdad } from '../src/services/approvalPlanner.js';
@@ -158,6 +159,7 @@ export function accommodationApi(onChange: () => void = () => {}) {
       if (route === '/api/settings') return json(read('settings',{}));
       if (route === '/api/approvals') return json(approvalState());
       if (route === '/api/slips') return json(slips());
+      if (route === '/api/allocation-overrides') return json(overrides());
       if (route === '/api/room-drafts') return json(roomDrafts());
       // Stays NKERP still lists that the app hides because they were deleted here.
       if (route === '/api/hidden-stays') return json(read<HiddenStay[]>('hidden-stays',[]));
@@ -195,6 +197,16 @@ export function accommodationApi(onChange: () => void = () => {}) {
           return json(roomDrafts(true));
         }
         return json({error:'API route unavailable.'},404);
+      }
+      if (route === '/api/allocation-overrides') {
+        try {
+          const records = recordOverrides(await req.json().catch(() => null));
+          invalidate();
+          return json(records);
+        } catch (err) {
+          if (err instanceof OverrideError) return json({error:err.message},400);
+          throw err;
+        }
       }
       if (route === '/api/slips') {
         try {

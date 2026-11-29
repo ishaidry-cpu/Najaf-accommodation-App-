@@ -360,7 +360,8 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
   };
 
   const selected = selectedRoomId ? evaluatedRooms.find((r) => r.room.id === selectedRoomId) || null : null;
-  const selectedUsable = selected && !selected.isCurrent && !selected.isBlocked ? selected : null;
+  // A blocked room can be chosen too: the app warns before allotting it and the Admin decides.
+  const selectedUsable = selected && !selected.isCurrent ? selected : null;
   // Same rule as before: a room that does not fit is allotted with the force flag, so the notice still appears.
   const selectedNeedsForce = !!selectedUsable && !selectedUsable.canFit;
   const selectedOverCapacity = !!selectedUsable && selectedUsable.currentOccupancy + requestedPax > selectedUsable.maxCap;
@@ -758,13 +759,14 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
                         key={room.id}
                         type="button"
                         data-room-id={room.id}
-                        disabled={isBlocked}
                         aria-pressed={isSelected}
                         onClick={() => setSelectedRoomId(room.id)}
-                        title={isBlocked ? 'Room blocked' : conflictReason || undefined}
+                        title={isBlocked ? 'Room blocked: choosing it asks you to confirm the override' : conflictReason || undefined}
                         className={`flex flex-col justify-start items-stretch w-full text-left rounded-xl p-3.5 ring-inset ${
-                          isBlocked
-                            ? 'bg-stone-50 ring-1 ring-stone-200 opacity-60 cursor-not-allowed'
+                          isSelected
+                            ? 'bg-brand-50 ring-2 ring-brand-500 cursor-pointer'
+                            : isBlocked
+                            ? 'bg-stone-50 ring-1 ring-stone-200 hover:ring-stone-400 cursor-pointer'
                             : isSelected
                             ? 'bg-brand-50 ring-2 ring-brand-500 cursor-pointer'
                             : 'bg-white ring-1 ring-stone-200 hover:ring-stone-400 hover:bg-stone-50 cursor-pointer'

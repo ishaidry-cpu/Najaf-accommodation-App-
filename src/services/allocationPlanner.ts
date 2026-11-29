@@ -29,7 +29,7 @@ import { type FamilyGroup, familyGroups, groupOf } from '../utils/familyGroups';
 import {
   AMATULLAH_VENUES, APPROVAL_ROOMS, DEFAULT_PLANNER_RULES, GENDER_OVERFLOW, type PlannerRules, genderLetter, genderRoomOf, genderRooms,
   instructionApprovesRoom, instructionBlocksRoom, isAmatullah, isApprovalRoom, isKunHr, isKunHrRoom, kunHrPreferredRooms, KUN_HR_BUILDING,
-  officeMatches, ruleRoomKey, surnameOf,
+  officeMatches, ruleRoomKey, type RuleWarning, surnameOf,
 } from './allocationRules';
 
 export interface PlannerOptions {
@@ -108,6 +108,8 @@ export interface PlanAssignment {
   warnings: string[];
   /** The user chose this room; re-planning keeps it. */
   locked?: boolean;
+  /** The Admin chose it against the allocation rules after the warning prompt; logged when the plan is allocated. */
+  override?: { admin: string; at: string; rules: RuleWarning[] };
 }
 
 export interface AllocationPlan {
@@ -952,7 +954,7 @@ export function planAllocation(input: PlanInput): AllocationPlan {
     const room = byKey.get(roomKey(choice.building, choice.roomNumber));
     if (!room) { assignments[unit.key] = null; unplaced[unit.key] = 'Chosen room is no longer in the inventory'; continue; }
     const ev = evaluate(unit, room, ctx, 'force');
-    place(unit, room, { building: room.building, roomNumber: room.roomNumber, reasons: choice.reasons.length ? choice.reasons : ['Chosen by you'], warnings: ev.warnings, locked: true });
+    place(unit, room, { building: room.building, roomNumber: room.roomNumber, reasons: choice.reasons.length ? choice.reasons : ['Chosen by you'], warnings: ev.warnings, locked: true, ...(choice.override ? { override: choice.override } : {}) });
   }
 
   // Starred zaereen first, so Burhani still has room for them. Then earliest arrivals; within a day,
@@ -1375,6 +1377,20 @@ export function roomOptionsFor(unit: PlanUnit, plan: AllocationPlan, reservation
       return { room, kind: 'unsuitable', score: auto.score, freeBeds: 0, note: manual.ok ? manual.warnings[0] : manual.reject || auto.reject || 'Not available' };
     })
     .sort((a, b) => rank[a.kind] - rank[b.kind] || Number(!!a.blocked) - Number(!!b.blocked) || a.score - b.score);
+}
+
+/**
+ * The allocation rules choosing `room` for `unit` would break, given the rest of the plan. Empty when the planner
+ * itself could pick it. The Admin may still choose it after a warning prompt.
+ */
+export function manualOverrideWarnings(unit: PlanUnit, room: Room, plan: AllocationPlan, reservations: Reservation[], rooms: Room[], patterns: LearnedPatterns): string[] {
+  const ctx = contextWithout(plan, reservations, rooms, patterns, unit.key);
+  const forced = evaluate(unit, room, ctx, 'force');
+  const strict = evaluate(unit, room, ctx, 'manual');
+  const out = [...forced.warnings];
+  if (room.status === 'blocked') out.unshift(`Room is blocked${room.blockedReason ? `: ${room.blockedReason}` : ''}`);
+  if (!strict.ok && strict.reject && !out.length) out.push(strict.reject);
+  return [...new Set(out)];
 }
 
 /** Recomputes every assigned unit's warnings against the whole plan, after the user changed it. */

@@ -5,8 +5,8 @@ import {
 } from 'lucide-react';
 import type { Reservation, Room, UserRole } from '../types';
 import {
-  type AllocationPlan, type PlannerOptions, type PlanUnit, type RoomOption,
-  baghdadToday, collectUnits, DEFAULT_PLANNER_OPTIONS, LEFT_EMPTY, learnPatterns, memberIds, nightlyLoad, planAllocation,
+  type AllocationPlan, type PlanAssignment, type PlannerOptions, type PlanUnit, type RoomOption,
+  baghdadToday, collectUnits, manualOverrideWarnings, DEFAULT_PLANNER_OPTIONS, LEFT_EMPTY, learnPatterns, memberIds, nightlyLoad, planAllocation,
   planEmptyBeds, planSummary, refreshPlan, revalidatePlan, roomKey, roomOptionsFor, roomTier, shiftedOut, splitIntoMembers, STARRED_BUILDING,
 } from '../services/allocationPlanner';
 import { btn, btnSm, card, chip, field, fieldLabel, PageHeader, panel, SectionHeader } from './ui';
@@ -15,7 +15,7 @@ import type { DraftTour } from '../services/roomDrafts';
 import { describeRoomCapacity } from '../services/storage';
 import {
   APPROVAL_BUILDING, APPROVAL_ROOMS, AMATULLAH_VENUES, INSTRUCTION_EXAMPLES, KUN_HR_BUILDING, KUN_HR_GROUP_ROOMS, KUN_HR_SMALL_ROOMS,
-  type PlannerInstruction, type PlannerRules, genderRooms, parseInstruction,
+  type PlannerInstruction, type PlannerRules, type RuleWarning, classifyPlannerWarning, genderRooms, parseInstruction,
 } from '../services/allocationRules';
 
 export interface PlanAllocationItem {
@@ -24,7 +24,14 @@ export interface PlanAllocationItem {
   personId: string;
   building: string;
   roomNumber: string;
+  /** Set when the Admin chose this room against the allocation rules. */
+  override?: PlanAssignment['override'];
 }
+
+/** Opens the app's override warning for a room the Admin picked against the rules. */
+export type ConfirmOverride = (request: {
+  guestName: string; building: string; roomNumber: string; warnings: RuleWarning[]; onProceed: (admin: string) => void;
+}) => void;
 
 interface Props {
   reservations: Reservation[];
@@ -37,6 +44,7 @@ interface Props {
   /** Standing rules and chat-box instructions, shared through the app settings. */
   rules: PlannerRules;
   onSaveRules: (next: PlannerRules) => Promise<boolean>;
+  onConfirmOverride?: ConfirmOverride;
 }
 
 interface Draft {
@@ -90,7 +98,7 @@ function freshen(plan: AllocationPlan, reservations: Reservation[]): AllocationP
   return { ...plan, units, assignments: pick(plan.assignments), unplaced: pick(plan.unplaced) };
 }
 
-export const AllocationPlannerView: React.FC<Props> = ({ reservations, rooms, userRole, onApplyPlan, onShiftToB, onOpenSync, rules, onSaveRules }) => {
+export const AllocationPlannerView: React.FC<Props> = ({ reservations, rooms, userRole, onApplyPlan, onShiftToB, onOpenSync, rules, onSaveRules, onConfirmOverride }) => {
   const today = baghdadToday();
   const [options, setOptions] = useState<PlannerOptions>(() => {
     const saved = load<PlannerOptions>(OPTIONS_KEY);
@@ -216,16 +224,35 @@ export const AllocationPlannerView: React.FC<Props> = ({ reservations, rooms, us
     setDraft({ ...draft, plan: fn(plan), changes: (draft.changes || 0) + 1 });
   };
 
+  /**
+   * The AI Planner keeps to every rule; a room the Admin picks here may break them. Such a room opens the override
+   * warning first, and the override is logged when the plan is allocated.
+   */
   const chooseRoom = (unit: PlanUnit, room: Room | null, approval = false) => {
-    if (room && approval && !window.confirm(
-      `${room.building} ${room.roomNumber} is kept unallocated by default and is used only when required.\n\nApprove allocating it to ${unit.family} (${plural(unit.members.length, 'zair', 'zaereen')})?`,
-    )) return;
+    if (room && plan) {
+      const rules = manualOverrideWarnings(unit, room, plan, reservations, rooms, patterns).map(classifyPlannerWarning);
+      if (rules.length) {
+        if (!onConfirmOverride) return;
+        onConfirmOverride({
+          guestName: `${unit.family} · ${plural(unit.members.length, 'zair', 'zaereen')} · ${unit.tourRefNo}`,
+          building: room.building, roomNumber: room.roomNumber, warnings: rules,
+          onProceed: (admin) => assignRoom(unit, room, approval || rules.some((r) => r.rule === 'approval-room'), { admin, at: new Date().toISOString(), rules }),
+        });
+        return;
+      }
+    }
+    assignRoom(unit, room, approval);
+  };
+
+  const assignRoom = (unit: PlanUnit, room: Room | null, approval = false, override?: PlanAssignment['override']) => {
     updatePlan((p) => {
       const unplaced = { ...p.unplaced };
       const assignments = { ...p.assignments };
       if (room) {
         delete unplaced[unit.key];
-        assignments[unit.key] = { building: room.building, roomNumber: room.roomNumber, reasons: [approval ? 'Approved by you (reserved room)' : 'Chosen by you'], warnings: [], locked: true };
+        assignments[unit.key] = { building: room.building, roomNumber: room.roomNumber,
+          reasons: [override ? `Chosen by ${override.admin}: rule override` : approval ? 'Approved by you (reserved room)' : 'Chosen by you'], warnings: [], locked: true,
+          ...(override ? { override } : {}) };
         if (approval) {
           const k = roomKey(room.building, room.roomNumber);
           return { ...p, assignments, unplaced, options: { ...p.options, approvedRooms: [...new Set([...(p.options.approvedRooms || []), k])] } };
@@ -269,6 +296,7 @@ export const AllocationPlannerView: React.FC<Props> = ({ reservations, rooms, us
     const items: PlanAllocationItem[] = included.units.flatMap((u) => u.members.flatMap((m) =>
       [m.id, ...(m.alsoIds || [])].map((id) => ({
         reservationId: id, personId: m.id, building: plan.assignments[u.key]!.building, roomNumber: plan.assignments[u.key]!.roomNumber,
+        ...(plan.assignments[u.key]!.override ? { override: plan.assignments[u.key]!.override } : {}),
       }))));
     const outcome = onApplyPlan(items);
     setConfirming(false);
@@ -786,18 +814,18 @@ const UnitRow: React.FC<{
               <React.Fragment key={o.room.id}>
               {o.kind !== 'free' && (i === 0 || options[i - 1].kind !== o.kind) && (
                 <div className="px-3 py-2 text-xs font-semibold text-stone-600 bg-stone-50">
-                  {o.kind === 'share' ? 'Share with another family of this tour · your call' : 'Full or unsuitable · choosing one adds a warning'}
+                  {o.kind === 'share' ? 'Share with another family of this tour · your call' : 'Full, unsuitable or against the rules · choosing one asks you to confirm'}
                 </div>
               )}
               <button type="button" role="option" aria-selected={Boolean(a && a.building === o.room.building && a.roomNumber === o.room.roomNumber)}
-                onClick={() => onChoose(o.room, o.needsApproval)} disabled={o.blocked}
-                title={o.blocked ? `Not allowed: ${o.note}` : o.needsApproval ? 'Kept unallocated by default: choosing it asks for your approval' : undefined}
-                className={`w-full flex flex-col justify-center gap-0.5 px-3 py-2 min-h-10 text-left text-[13px] leading-snug ${o.blocked ? 'cursor-not-allowed text-stone-400' : `hover:bg-stone-50 cursor-pointer ${o.kind === 'unsuitable' ? 'text-stone-500' : 'text-stone-900'}`}`}>
+                onClick={() => onChoose(o.room, o.needsApproval)}
+                title={o.blocked ? `Against the rules: ${o.note}. Choosing it asks you to confirm the override.` : o.needsApproval ? 'Kept unallocated by default: choosing it asks for your approval' : undefined}
+                className={`w-full flex flex-col justify-center gap-0.5 px-3 py-2 min-h-10 text-left text-[13px] leading-snug hover:bg-stone-50 cursor-pointer ${o.blocked ? 'text-stone-500' : o.kind === 'unsuitable' ? 'text-stone-500' : 'text-stone-900'}`}>
                 <span className="flex items-baseline justify-between gap-3">
-                  <span className={`font-semibold tabular-nums whitespace-nowrap ${o.blocked ? 'line-through decoration-stone-400' : ''}`}>{o.room.building} {o.room.roomNumber}</span>
-                  <span className={`text-right ${o.blocked ? 'text-stone-400' : o.kind === 'free' ? 'text-emerald-700' : o.kind === 'share' ? 'text-blue-700' : 'text-amber-700'}`}>{o.note}</span>
+                  <span className="font-semibold tabular-nums whitespace-nowrap">{o.room.building} {o.room.roomNumber}</span>
+                  <span className={`text-right ${o.blocked ? 'text-rose-700' : o.kind === 'free' ? 'text-emerald-700' : o.kind === 'share' ? 'text-blue-700' : 'text-amber-700'}`}>{o.note}</span>
                 </span>
-                <span className={`text-xs ${o.blocked ? 'text-stone-400' : 'text-stone-600'}`}>{o.room.floorLabel || `Fl ${o.room.floor}`} · {describeRoomCapacity(o.room)} · {roomTier(o.room)}</span>
+                <span className="text-xs text-stone-600">{o.room.floorLabel || `Fl ${o.room.floor}`} · {describeRoomCapacity(o.room)} · {roomTier(o.room)}</span>
               </button>
               </React.Fragment>
             ))}

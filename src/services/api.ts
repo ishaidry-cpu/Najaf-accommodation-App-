@@ -92,6 +92,18 @@ export const fetchSlips = () => request<SlipRecord[]>('slips');
 export const recordSlip = (slip: { slipNo: string; reservationIds: string[]; amountNote: string; action: 'print' | 'pdf' }) =>
   request<SlipRecord>('slips', { ...slip, direction: 'B_TO_A' });
 
+/** A manual allotment that overrode an allocation rule after the warning prompt (see server/allocation-overrides.ts). */
+export interface OverrideRecord {
+  id: string; at: string; action: 'allot' | 'family-allot' | 'switch' | 'swap' | 'planner';
+  building: string; roomNumber: string; fromRoom?: string; tours: string[];
+  pax: { reservationId: string; name: string; its: string; tour: string; family: string; office: string }[];
+  rules: { rule: string; title: string; detail: string }[];
+  admin: { name: string; role: string };
+}
+export type NewOverrideRecord = Omit<OverrideRecord, 'id' | 'at' | 'tours'>;
+export const fetchOverrides = () => request<OverrideRecord[]>('allocation-overrides');
+export const recordOverrides = (records: NewOverrideRecord[]) => request<OverrideRecord[]>('allocation-overrides', { records });
+
 export type { RoomDrafts, DraftTour } from './roomDrafts';
 export const fetchRoomDrafts = () => request<import('./roomDrafts').RoomDrafts>('room-drafts');
 export const refreshRoomDrafts = () => request<import('./roomDrafts').RoomDrafts>('room-drafts/refresh', {});

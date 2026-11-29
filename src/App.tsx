@@ -66,7 +66,7 @@ import { Dashboard } from './components/Dashboard';
 import { ReservationsView } from './components/ReservationsView';
 import { CategoryUpgradeView } from './components/CategoryUpgradeView';
 import { RoomsManagementView } from './components/RoomsManagementView';
-import { AllocationPlannerView, type PlanAllocationItem } from './components/AllocationPlannerView';
+import { AllocationPlannerView, type ConfirmOverride, type PlanAllocationItem } from './components/AllocationPlannerView';
 import { ApprovalsView } from './components/ApprovalsView';
 import { SlipRecordsPanel } from './components/SlipRecordsPanel';
 import { ExcelUploadModal } from './components/ExcelUploadModal';
@@ -81,8 +81,9 @@ import { SwitchRoomModal, SwitchRoomTarget } from './components/SwitchRoomModal'
 import { AddZaerModal } from './components/AddZaerModal';
 import { AddTourGroupModal } from './components/AddTourGroupModal';
 import { AddBuildingAndRoomsModal } from './components/AddBuildingAndRoomsModal';
-import { checkManualRoomRules, normalizeRules, type PlannerRules } from './services/allocationRules';
-import { loadAccommodation, saveChanges, fetchBackendStatus, pullNkerp, resetBackendRooms, saveBackendSettings, type PullStatus } from './services/api';
+import { availabilityWarnings, checkManualRoomRules, normalizeRules, type PlannerRules, type RuleWarning } from './services/allocationRules';
+import { loadAccommodation, saveChanges, fetchBackendStatus, pullNkerp, recordOverrides, resetBackendRooms, saveBackendSettings, type OverrideRecord, type PullStatus } from './services/api';
+import { OverridePrompt, OverrideLogPanel, type OverrideMove } from './components/OverridePrompt';
 import { exportRoomAllocation } from './services/excelService';
 
 export default function App() {
@@ -169,21 +170,22 @@ export default function App() {
   const [isAddZaerOpen, setIsAddZaerOpen] = useState(false);
   const [isAddTourGroupOpen, setIsAddTourGroupOpen] = useState(false);
   const [isAddBuildingRoomsOpen, setIsAddBuildingRoomsOpen] = useState(false);
-  // Notice dialog for allocation confirmation (Same-day turnover hour difference & Room not vacant force allocation)
-  const [allocationNotice, setAllocationNotice] = useState<{
-    title: string;
-    message: string;
-    diffHoursText?: string;
-    isSameDayTurnover?: boolean;
-    isRoomNotVacant?: boolean;
-    roomNumber: string;
-    building: string;
+  /**
+   * Manual allotment by the Admin. The AI Planner keeps every allocation rule; the Admin may override any of them.
+   * A manual allotment that breaks a rule (venue priority, reserved rooms, gender separation, room capacity,
+   * surname grouping …) opens this warning, which names each rule and why it was flagged. The Admin can go ahead,
+   * and the override is written to the allocation log with the room, Tour ID, Admin and time.
+   */
+  const [overridePrompt, setOverridePrompt] = useState<{
+    action: OverrideRecord['action'];
+    moves: OverrideMove[];
     guestName: string;
-    onConfirm: () => void;
-    /** Reserved-room approval prompt (Burhani 409, 410, G2) or a planner instruction. */
-    isApproval?: boolean;
-    confirmLabel?: string;
+    /** Carries the allotment out; `note` goes into the room change history. */
+    onProceed: (note: string, admin: string) => void;
+    /** The planner logs its overrides when the plan is allocated, not when a room is chosen. */
+    logNow: boolean;
   } | null>(null);
+  const [overrideLogVersion, setOverrideLogVersion] = useState(0);
 
   // AI Planner rules and chat-box instructions, saved with the app settings so everyone shares them.
   const [plannerRules, setPlannerRules] = useState<PlannerRules>(() => normalizeRules(null));
@@ -196,36 +198,68 @@ export default function App() {
     return ok;
   };
 
+
+  const findRoom = (building: string, roomNumber: string) =>
+    rooms.find((r) => r.building.toLowerCase() === String(building).toLowerCase() && r.roomNumber.toLowerCase() === String(roomNumber).toLowerCase());
+
   /**
-   * Standing room rules for a manual allotment: KUN HR rooms, Saifee single-gender rooms, Burhani rooms that need
-   * approval, and the planner instructions. Returns false when the allotment must not go ahead now.
+   * Every allocation rule a manual allotment of `members` to a room breaks: the standing rules and planner
+   * instructions, plus capacity (buffer beds included) and same-day turnover. `others` is who else is in the app.
    */
-  const passesRoomRules = (members: Reservation[], building: string, roomNumber: string, onApproved: () => void) => {
-    if (!roomNumber) return true;
-    const room = rooms.find((r) => r.building.toLowerCase() === building.toLowerCase() && r.roomNumber.toLowerCase() === roomNumber.toLowerCase());
-    const check = checkManualRoomRules(room, members, reservations, rooms, plannerRulesRef.current);
-    if (check.block) {
-      showToast(check.block, 'error');
-      return false;
-    }
-    if (check.approval) {
-      setAllocationNotice({
-        title: check.approval.title,
-        message: check.approval.message,
-        isApproval: true,
-        confirmLabel: 'Approve & allot',
-        roomNumber,
-        building,
-        guestName: members.length === 1 ? members[0].applicantName : `${members.length} zaereen`,
-        onConfirm: () => {
-          setAllocationNotice(null);
-          onApproved();
-        },
-      });
-      return false;
-    }
-    return true;
+  const manualWarnings = (members: Reservation[], building: string, roomNumber: string, others: Reservation[] = reservations): RuleWarning[] => {
+    const room = findRoom(building, roomNumber);
+    if (!room || !members.length || !roomNumber) return [];
+    // Re-choosing the room they already have changes nothing.
+    if (members.every((m) => (m.building || '').toLowerCase() === room.building.toLowerCase() && (m.roomNumber || '').toLowerCase() === room.roomNumber.toLowerCase())) return [];
+    const ids = new Set(members.map((m) => m.id));
+    const pool = others.filter((r) => !ids.has(r.id));
+    const first = members[0];
+    const pax = countEffectivePax(members);
+    const check = checkRoomAllotmentAvailability(room.building, room.roomNumber, first.arrivalDate, first.departureDate, rooms, pool, pax,
+      undefined, true, first.arrivalTime, first.departureTime, first.applicantName, first.family, first.tourRefNo);
+    return [...checkManualRoomRules(room, members, pool, rooms, plannerRulesRef.current), ...availabilityWarnings(check, `${room.building} ${room.roomNumber}`, pax)];
   };
+
+  const overrideNote = (moves: OverrideMove[], admin: string) =>
+    `Admin override by ${admin}: ${[...new Set(moves.flatMap((m) => m.warnings.map((w) => w.title)))].join(', ')}`;
+
+  const logOverrides = (action: OverrideRecord['action'], moves: OverrideMove[], admin: string) => {
+    const records = moves.filter((m) => m.warnings.length && m.members.length).map((m) => ({
+      action, building: m.building, roomNumber: m.roomNumber, fromRoom: m.fromRoom,
+      pax: m.members.map((r) => ({ reservationId: r.id, name: r.applicantName || '', its: String(r.itsId ?? ''), tour: r.tourRefNo || r.tourId || '',
+        family: r.family || '', office: r.officeName || '' })),
+      rules: m.warnings,
+      admin: { name: admin, role: roleRef.current },
+    }));
+    if (!records.length) return;
+    recordOverrides(records).then(
+      () => setOverrideLogVersion((v) => v + 1),
+      (error) => showToast(`The allotment was saved, but the override could not be written to the allocation log: ${(error as Error).message}`, 'error'),
+    );
+  };
+
+  /** Goes ahead at once when no rule is broken; otherwise asks the Admin to confirm the override first. */
+  const confirmManualAllot = (action: OverrideRecord['action'], moves: OverrideMove[], guestName: string, onProceed: (note?: string) => void) => {
+    const flagged = moves.filter((m) => m.warnings.length);
+    if (!flagged.length) { onProceed(); return; }
+    setOverridePrompt({ action, moves: flagged, guestName, logNow: true, onProceed: (note) => onProceed(note) });
+  };
+
+  const acceptOverride = (admin: string) => {
+    const prompt = overridePrompt;
+    if (!prompt) return;
+    setOverridePrompt(null);
+    prompt.onProceed(overrideNote(prompt.moves, admin), admin);
+    if (prompt.logNow) logOverrides(prompt.action, prompt.moves, admin);
+  };
+
+  /** A room the Admin picked in the AI Planner against the rules. Logged when the plan is allocated. */
+  const confirmPlannerOverride: ConfirmOverride = ({ guestName, building, roomNumber, warnings, onProceed }) => {
+    setOverridePrompt({ action: 'planner', guestName, logNow: false, moves: [{ members: [], building, roomNumber, warnings }],
+      onProceed: (_note, admin) => onProceed(admin) });
+  };
+
+  const roomLabel = (r: Pick<Reservation, 'building' | 'roomNumber'>) => (r.roomNumber ? `${r.building || ''} ${r.roomNumber}`.trim() : undefined);
 
   // Toast notifications
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' | 'error' } | null>(null);
@@ -572,13 +606,15 @@ export default function App() {
     );
   };
 
-  // Allot Room to Zaer (Capacity aware with Buffer & Force Allotment option)
+  /**
+   * Allot a room to one zair. Nothing is blocked: a room that breaks an allocation rule (including capacity and
+   * same-day turnover) opens the override warning, and the Admin decides. `_forceConfirmed` is kept for callers.
+   */
   const handleAllotRoom = (
     reservationId: string,
     building: string,
     roomNumber: string,
-    forceConfirmed: boolean = false,
-    rulesApproved: boolean = false
+    _forceConfirmed: boolean = false
   ) => {
     const target = reservations.find((r) => r.id === reservationId);
     if (!target) return;
@@ -588,53 +624,9 @@ export default function App() {
       return;
     }
 
-    if (!rulesApproved && !passesRoomRules([target], building, roomNumber, () => handleAllotRoom(reservationId, building, roomNumber, forceConfirmed, true))) return;
-
-    if (!forceConfirmed) {
-      const requestedPax = isInfant(target) ? 0 : 1;
-      const check = checkRoomAllotmentAvailability(
-        building,
-        roomNumber,
-        target.arrivalDate,
-        target.departureDate,
-        rooms,
-        reservations,
-        requestedPax,
-        target.id,
-        false,
-        target.arrivalTime,
-        target.departureTime,
-        target.applicantName,
-        target.family,
-        target.tourRefNo
-      );
-
-      if (!check.allowed || check.hasTimingConflict || check.isOverPaxLimit) {
-        const isTurnover = !!check.hasTimingConflict;
-        const diffText = check.timingConflictDiffHours !== undefined ? `${check.timingConflictDiffHours}` : undefined;
-        const noticeTitle = isTurnover
-          ? `Same-Day Turnover Notice (${diffText ? `${diffText}h Difference` : 'Timing Notice'})`
-          : `Room Not Vacant Notice (${building} Hotel Room ${roomNumber})`;
-
-        setAllocationNotice({
-          title: noticeTitle,
-          message: check.reason || `Room ${roomNumber} is not vacant. Do you want to allow allocation?`,
-          diffHoursText: diffText,
-          isSameDayTurnover: isTurnover,
-          isRoomNotVacant: !isTurnover,
-          roomNumber,
-          building,
-          guestName: target.applicantName,
-          onConfirm: () => {
-            setAllocationNotice(null);
-            executeDirectAllot(reservationId, building, roomNumber, check.reason);
-          },
-        });
-        return;
-      }
-    }
-
-    executeDirectAllot(reservationId, building, roomNumber);
+    const warnings = manualWarnings([target], building, roomNumber);
+    confirmManualAllot('allot', [{ members: [target], building, roomNumber, warnings, fromRoom: roomLabel(target) }], target.applicantName,
+      (note) => executeDirectAllot(reservationId, building, roomNumber, note));
   };
 
   // Direct batch allotment executor for family
@@ -690,9 +682,8 @@ export default function App() {
     family: string,
     building: string,
     roomNumber: string,
-    forceConfirmed: boolean = false,
-    memberIds?: string[],
-    rulesApproved: boolean = false
+    _forceConfirmed: boolean = false,
+    memberIds?: string[]
   ) => {
     const safeTour = String(tourRefNo || '').trim().toLowerCase();
     const safeFam = String(family || '').trim().toLowerCase();
@@ -714,60 +705,20 @@ export default function App() {
 
     const matchIds = new Set(matches.map((m) => m.id));
 
-    if (!rulesApproved && !passesRoomRules(matches, building, roomNumber,
-      () => handleBatchAllotFamily(tourRefNo, family, building, roomNumber, forceConfirmed, matches.map((m) => m.id), true))) return;
-
-    if (roomNumber && !forceConfirmed) {
-      const first = matches[0];
-      const effectivePax = countEffectivePax(matches);
-      const infantCount = matches.length - effectivePax;
-      const check = checkRoomAllotmentAvailability(
-        building,
-        roomNumber,
-        first.arrivalDate,
-        first.departureDate,
-        rooms,
-        reservations.filter((r) => !matchIds.has(r.id)),
-        effectivePax,
-        undefined,
-        false,
-        first.arrivalTime,
-        first.departureTime,
-        first.applicantName,
-        family,
-        tourRefNo
-      );
-
-      if (!check.allowed) {
-        const isTurnover = !!check.hasTimingConflict;
-        const diffText = check.timingConflictDiffHours !== undefined ? `${check.timingConflictDiffHours}` : undefined;
-        const noticeTitle = isTurnover
-          ? `Same-Day Turnover Notice (${diffText ? `${diffText}h Difference` : 'Timing Notice'})`
-          : `Room Not Vacant Notice (${building} Hotel Room ${roomNumber})`;
-
-        const paxSummary = infantCount > 0
-          ? `${matches.length} zaereen (${effectivePax} bed pax, ${infantCount} infant <3y not counted in room pax)`
-          : `${matches.length} pax`;
-
-        setAllocationNotice({
-          title: noticeTitle,
-          message: check.reason || `Room ${roomNumber} is not vacant. Do you want to allow allocation for family "${family}" (${paxSummary})?`,
-          diffHoursText: diffText,
-          isSameDayTurnover: isTurnover,
-          isRoomNotVacant: !isTurnover,
-          roomNumber,
-          building,
-          guestName: `Family #${family} (${paxSummary})`,
-          onConfirm: () => {
-            setAllocationNotice(null);
-            executeBatchFamilyAllot(tourRefNo, family, building, roomNumber, matches, matchIds, check.reason);
-          },
-        });
-        return;
-      }
+    if (!roomNumber) {
+      executeBatchFamilyAllot(tourRefNo, family, building, roomNumber, matches, matchIds);
+      return;
     }
 
-    executeBatchFamilyAllot(tourRefNo, family, building, roomNumber, matches, matchIds);
+    const effectivePax = countEffectivePax(matches);
+    const infantCount = matches.length - effectivePax;
+    const paxSummary = infantCount > 0
+      ? `${matches.length} zaereen (${effectivePax} bed pax, ${infantCount} infant <3y not counted in room pax)`
+      : `${matches.length} pax`;
+    const warnings = manualWarnings(matches, building, roomNumber);
+    confirmManualAllot('family-allot', [{ members: matches, building, roomNumber, warnings, fromRoom: roomLabel(matches[0]) }],
+      `Family ${family} · ${paxSummary}${tourRefNo ? ` · ${tourRefNo}` : ''}`,
+      (note) => executeBatchFamilyAllot(tourRefNo, family, building, roomNumber, matches, matchIds, note));
   };
 
   // AI Planner: allocate a reviewed plan in one save. A zair who got a room meanwhile keeps it.
@@ -775,17 +726,34 @@ export default function App() {
     const byId = new Map(items.map((i) => [i.reservationId, i]));
     const now = new Date().toISOString();
     const people = new Set<string>();
+    const savedIds = new Set<string>();
     let records = 0;
     const next = reservationsRef.current.map((r) => {
       const item = byId.get(r.id);
       if (!item || String(r.roomNumber || '').trim()) return r;
       records++;
+      savedIds.add(r.id);
       people.add(item.personId);
       return { ...r, building: item.building, roomNumber: item.roomNumber, updatedAt: now };
     });
     const applied = people.size;
     const skipped = new Set(items.map((i) => i.personId)).size - applied;
     if (records) persist('reservations', next);
+    // Rooms the Admin chose in the plan against the rules: one log entry per family and room.
+    const overridden = new Map<string, { item: PlanAllocationItem; ids: string[] }>();
+    for (const item of items) {
+      if (!item.override) continue;
+      const key = `${item.building}|${item.roomNumber}|${item.override.at}`;
+      overridden.set(key, { item, ids: [...(overridden.get(key)?.ids || []), item.reservationId] });
+    }
+    const byAdmin = new Map<string, OverrideMove[]>();
+    for (const { item, ids } of overridden.values()) {
+      const members = next.filter((r) => ids.includes(r.id) && savedIds.has(r.id));
+      if (!members.length) continue;
+      const admin = item.override!.admin;
+      byAdmin.set(admin, [...(byAdmin.get(admin) || []), { members, building: item.building, roomNumber: item.roomNumber, warnings: item.override!.rules }]);
+    }
+    for (const [admin, moves] of byAdmin) logOverrides('planner', moves, admin);
     showToast(
       applied
         ? `Allocated ${applied} zaereen from the AI plan.${skipped ? ` ${skipped} already had a room.` : ''}`
@@ -814,33 +782,25 @@ export default function App() {
     const originRoom = primary.roomNumber || '';
     const now = new Date().toISOString();
 
-    // Standing room rules for the move (KUN HR rooms, single-gender rooms, rooms that need approval).
-    const ruleCheck = (members: Reservation[], building: string, roomNumber: string) => {
-      const room = rooms.find((r) => r.building.toLowerCase() === building.toLowerCase() && r.roomNumber.toLowerCase() === String(roomNumber).toLowerCase());
-      return checkManualRoomRules(room, members, reservations.filter((r) => !sourceIdSet.has(r.id)), rooms, plannerRulesRef.current);
-    };
-    const toTarget = ruleCheck(sourceList, targetBuilding, targetRoomNumber);
-    if (toTarget.block) { showToast(toTarget.block, 'error'); return; }
-    if (toTarget.approval && !window.confirm(`${toTarget.approval.title}\n\n${toTarget.approval.message}`)) return;
-
+    // Occupants who move back to the origin room in a swap.
     let targetOccupantIdSet = new Set<string>();
+    let overlappingOccupants: Reservation[] = [];
     if (options.swapWithExistingOccupants && originRoom) {
       const arrivalDate = primary.arrivalDate || primary.arrivalDateTime || primary.rawArrivalStr || '';
       const departureDate = primary.departureDate || primary.departureDateTime || primary.rawDepartureStr || '';
-      const poolWithoutSource = reservations.filter((r) => !sourceIdSet.has(r.id));
-      const overlappingOccupants = getRoomBookingsForDuration(
-        targetBuilding,
-        targetRoomNumber,
-        arrivalDate,
-        departureDate,
-        poolWithoutSource
-      );
+      overlappingOccupants = getRoomBookingsForDuration(targetBuilding, targetRoomNumber, arrivalDate, departureDate,
+        reservations.filter((r) => !sourceIdSet.has(r.id)));
       targetOccupantIdSet = new Set(overlappingOccupants.map((o) => o.id));
-      const back = ruleCheck(overlappingOccupants, originBuilding, originRoom);
-      if (back.block) { showToast(back.block, 'error'); return; }
-      if (back.approval && !window.confirm(`${back.approval.title}\n\n${back.approval.message}`)) return;
     }
 
+    // Allocation rules for each move. The Admin may override them after the warning.
+    const stayers = reservations.filter((r) => !sourceIdSet.has(r.id) && !targetOccupantIdSet.has(r.id));
+    const moves: OverrideMove[] = [{ members: sourceList, building: targetBuilding, roomNumber: targetRoomNumber, fromRoom: roomLabel(primary),
+      warnings: manualWarnings(sourceList, targetBuilding, targetRoomNumber, stayers) }];
+    if (overlappingOccupants.length) moves.push({ members: overlappingOccupants, building: originBuilding, roomNumber: originRoom,
+      fromRoom: `${targetBuilding} ${targetRoomNumber}`, warnings: manualWarnings(overlappingOccupants, originBuilding, originRoom, stayers) });
+    const applySwap = (note?: string) => {
+    const reasonFor = (fallback: string) => [options.reason || fallback, note].filter(Boolean).join(' · ');
     const updated = reservations.map((r) => {
       if (sourceIdSet.has(r.id)) {
         const hadPrev = !!r.roomNumber && String(r.roomNumber).trim() !== '';
@@ -856,11 +816,9 @@ export default function App() {
             toRoom: targetRoomNumber,
             toBuilding: targetBuilding,
             changedAt: now,
-            reason:
-              options.reason ||
-              (options.swapWithExistingOccupants
-                ? `Swapped rooms with ${targetBuilding} Rm ${targetRoomNumber}`
-                : 'Switched room'),
+            reason: reasonFor(options.swapWithExistingOccupants
+              ? `Swapped rooms with ${targetBuilding} Rm ${targetRoomNumber}`
+              : 'Switched room'),
           });
         }
         return {
@@ -881,9 +839,7 @@ export default function App() {
           toRoom: originRoom,
           toBuilding: originBuilding,
           changedAt: now,
-          reason:
-            options.reason ||
-            `Swapped rooms with ${originBuilding} Rm ${originRoom}`,
+          reason: reasonFor(`Swapped rooms with ${originBuilding} Rm ${originRoom}`),
         });
         return {
           ...r,
@@ -908,6 +864,10 @@ export default function App() {
         `Switched ${sourceList.length > 1 ? `${sourceList.length} zaereen` : primary.applicantName} to ${targetBuilding} Rm ${targetRoomNumber}`
       );
     }
+    };
+
+    confirmManualAllot(options.swapWithExistingOccupants ? 'swap' : 'switch', moves,
+      sourceList.length > 1 ? `${sourceList.length} zaereen` : primary.applicantName, applySwap);
   };
 
   // Batch shift selected zaereen or entire Tour ID to Category A (Nizaam)
@@ -1273,8 +1233,10 @@ export default function App() {
             onOpenSync={() => navigateTab('sync')}
             rules={plannerRules}
             onSaveRules={handleSavePlannerRules}
+            onConfirmOverride={confirmPlannerOverride}
           />
         )}
+        {visibleTab === 'planner' && !isReceptionist && <OverrideLogPanel refreshKey={overrideLogVersion} />}
 
         {visibleTab === 'approvals' && <ApprovalsView />}
 
@@ -1444,53 +1406,15 @@ export default function App() {
         />
       )}
 
-      {/* Allocation Notice Confirmation Modal (Same-day turnover hour difference & Room not vacant force allocation notice) */}
-      {allocationNotice && (
-        <div className={modalScrim} role="dialog" aria-modal="true" aria-labelledby="allocation-notice-title">
-          <div className={`${modalCard} max-w-lg`}>
-            <div className={modalHeader}>
-              <div className="flex items-start gap-3 min-w-0">
-                <span className={`mt-0.5 w-9 h-9 shrink-0 rounded-full flex items-center justify-center ${allocationNotice.isSameDayTurnover || allocationNotice.isApproval ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'}`}>
-                  {allocationNotice.isSameDayTurnover ? <Clock className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
-                </span>
-                <div className="min-w-0">
-                  <h3 id="allocation-notice-title" className={modalTitle}>{allocationNotice.title}</h3>
-                  <p className="mt-1 text-sm text-stone-600">
-                    Room {allocationNotice.roomNumber} · {allocationNotice.building} · for {allocationNotice.guestName}
-                  </p>
-                </div>
-              </div>
-              <button type="button" onClick={() => setAllocationNotice(null)} aria-label="Close" className={modalClose}>
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="px-5 sm:px-6 py-5 space-y-3 overflow-y-auto">
-              <div className={`rounded-xl px-4 py-3 text-sm leading-relaxed ring-1 ring-inset ${
-                allocationNotice.isSameDayTurnover || allocationNotice.isApproval
-                  ? 'bg-amber-50 ring-amber-200 text-amber-900'
-                  : 'bg-rose-50 ring-rose-200 text-rose-900'
-              }`}>
-                <p className="font-medium">{allocationNotice.message}</p>
-                {allocationNotice.diffHoursText && (
-                  <p className="mt-2 flex items-center gap-1.5 text-[13px] font-semibold tabular-nums">
-                    <Clock className="w-4 h-4" />
-                    Hour difference: {allocationNotice.diffHoursText} hours
-                  </p>
-                )}
-              </div>
-              <p className="text-[13px] text-stone-500">Allotting will save this room and update the room grid.</p>
-            </div>
-
-            <div className={modalFooter}>
-              <button type="button" onClick={() => setAllocationNotice(null)} className={btn.secondary}>Cancel</button>
-              <button type="button" onClick={allocationNotice.onConfirm} className={btn.primary}>
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{allocationNotice.confirmLabel || 'Allot anyway'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Manual allotment that overrides allocation rules: warning, then the Admin decides */}
+      {overridePrompt && (
+        <OverridePrompt
+          moves={overridePrompt.moves}
+          guestName={overridePrompt.guestName}
+          planner={!overridePrompt.logNow}
+          onCancel={() => setOverridePrompt(null)}
+          onConfirm={acceptOverride}
+        />
       )}
 
       {/* User request: "when the app is opened first ask to upload excel and then sync the document" */}
