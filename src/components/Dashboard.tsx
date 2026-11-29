@@ -1,3 +1,4 @@
+import type { ReceptionSlipTab } from './ReceptionDailySlipModal';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Building2,
@@ -227,7 +228,7 @@ interface DashboardProps {
   rooms: Room[];
   onNavigateTab: (tab: 'dashboard' | 'reservations' | 'upgrades' | 'rooms') => void;
   onOpenUploadExcel: () => void;
-  onOpenReceptionSlip?: (tab?: 'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload') => void;
+  onOpenReceptionSlip?: (tab?: ReceptionSlipTab) => void;
   onOpenAddZaer?: () => void;
   onOpenAddTourGroup?: () => void;
   onDownloadTemplate: () => void;

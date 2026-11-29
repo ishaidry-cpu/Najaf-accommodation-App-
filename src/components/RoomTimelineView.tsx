@@ -1,3 +1,4 @@
+import type { ReceptionSlipTab } from './ReceptionDailySlipModal';
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   ChevronLeft,
@@ -69,7 +70,7 @@ interface RoomTimelineViewProps {
   onBatchAllotFamily?: (tourRefNo: string, family: string, building: string, roomNumber: string) => void;
   onAddReservation?: (newReservation: Reservation) => boolean | void;
   userRole?: UserRole;
-  onOpenReceptionSlip?: (tab?: 'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload') => void;
+  onOpenReceptionSlip?: (tab?: ReceptionSlipTab) => void;
   onOpenQuickAllotModal?: (res: Reservation) => void;
   onOpenAddBuildingRooms?: () => void;
   onRefreshLiveComputerData?: () => Promise<void> | void;

@@ -27,7 +27,8 @@ import {
   ClipboardList,
   FileCheck,
   Search,
-  ChevronDown
+  ChevronDown,
+  FileSpreadsheet
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -39,6 +40,9 @@ import { saveOrDownloadPdf, PdfDownloadResult } from '../services/pdfExport';
 import { parseTimeToMinutes, isInfant, countEffectivePax, getReservationEffectivePax } from '../utils/turnoverTiming';
 import { getStoredRooms, generateSaifeeBurhani114Rooms } from '../services/storage';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { AllocationScope, buildRoomAllocationReport, reportBuildings } from '../services/roomAllocationReport';
+import { downloadRoomAllocationExcel, downloadRoomAllocationPdf } from '../services/roomAllocationExport';
+import { RoomAllocationSheet } from './RoomAllocationSheet';
 
 // Safe invocation of jspdf-autotable to prevent runtime errors across bundler environments
 function safeAutoTable(doc: jsPDF, options: any) {
@@ -521,20 +525,30 @@ export function buildSimpleSlipEntries(
   };
 }
 
+/** The printouts the slips window offers. */
+export type ReceptionSlipTab =
+  | 'arrival_slip'
+  | 'departure_list'
+  | 'room_allocation'
+  | 'turnover'
+  | 'roster'
+  | 'worker_summary'
+  | 'portal_upload';
+
 interface ReceptionDailySlipModalProps {
   isOpen: boolean;
   onClose: () => void;
   reservations: Reservation[];
   rooms: Room[];
-  initialTab?: 'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload';
+  initialTab?: ReceptionSlipTab;
   onUpdateReservation?: (updated: Reservation) => void;
   onBatchUpdateReservations?: (updatedList: Reservation[]) => void;
   /** Receptionist access: only the arrival slip and departure list, nothing that changes a record. */
   readOnly?: boolean;
 }
 
-/** The slips a receptionist can open: arrivals and departures, view and print only. */
-const RECEPTION_SLIP_TABS = ['arrival_slip', 'departure_list'] as const;
+/** The slips a receptionist can open: arrivals, departures and room allocation, view and print only. */
+const RECEPTION_SLIP_TABS = ['arrival_slip', 'departure_list', 'room_allocation'] as const;
 
 export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = ({
   isOpen,
@@ -660,9 +674,34 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   }, [selectedDate, displayDates.length]);
 
   const [activeHotelFilter, setActiveHotelFilter] = useState<'ALL' | 'Saifee' | 'Burhani'>('ALL');
-  const [activeTab, setActiveTab] = useState<'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload'>(
-    initialTab || 'arrival_slip'
+  const [activeTab, setActiveTab] = useState<ReceptionSlipTab>(initialTab || 'arrival_slip');
+
+  // Room allocation printout: every building in the inventory, worked out afresh from the live data.
+  const [allocationBuilding, setAllocationBuilding] = useState<string>('ALL');
+  const [allocationScope, setAllocationScope] = useState<AllocationScope>('on_date');
+  const allocationBuildings = useMemo(() => reportBuildings(safeRooms, safeReservations), [safeRooms, safeReservations]);
+  useEffect(() => {
+    if (allocationBuilding !== 'ALL' && !allocationBuildings.some((b) => b.toLowerCase() === allocationBuilding.toLowerCase())) {
+      setAllocationBuilding('ALL');
+    }
+  }, [allocationBuildings, allocationBuilding]);
+  const allocationReport = useMemo(
+    () => buildRoomAllocationReport(safeRooms, safeReservations, { date: selectedDate, building: allocationBuilding, scope: allocationScope }),
+    [safeRooms, safeReservations, selectedDate, allocationBuilding, allocationScope]
   );
+  /** All buildings, for the per-building counts on the building buttons. */
+  const allocationAll = useMemo(
+    () => (allocationBuilding === 'ALL' ? allocationReport : buildRoomAllocationReport(safeRooms, safeReservations, { date: selectedDate, scope: allocationScope })),
+    [allocationBuilding, allocationReport, safeRooms, safeReservations, selectedDate, allocationScope]
+  );
+  const allocationFor = (building: string) =>
+    buildRoomAllocationReport(safeRooms, safeReservations, { date: selectedDate, building, scope: allocationScope });
+  const handleDownloadAllocationPdf = (building: string = allocationBuilding) => {
+    setPdfDownloadStatus(downloadRoomAllocationPdf(allocationFor(building)));
+  };
+  const handleDownloadAllocationExcel = (building: string = allocationBuilding) => {
+    downloadRoomAllocationExcel(allocationFor(building));
+  };
 
   useEffect(() => {
     if (isOpen && initialTab) {
@@ -2579,6 +2618,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   const allSlipTabs: { id: SlipTabId; label: string; title: string; icon: React.ElementType }[] = [
     { id: 'arrival_slip', label: 'Arrival slip', title: 'Arrival slip: room allotments and dates', icon: LogIn },
     { id: 'departure_list', label: 'Departure list', title: 'Departure list: room numbers and dates', icon: LogOut },
+    { id: 'room_allocation', label: 'Room allocation', title: 'Room allocation and occupancy for every building', icon: BedDouble },
     { id: 'turnover', label: 'Room turnover', title: 'Room-by-room turnover schedule', icon: DoorClosed },
     { id: 'roster', label: 'Tour ID roster', title: 'Arrivals and departures by Tour ID', icon: Users },
     { id: 'worker_summary', label: 'Worker sheet', title: 'Worker room operations sheet, by office, tour and time', icon: HardHat },
@@ -2591,7 +2631,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
   /** PDF of the slip on screen: for the chosen building filter, or for one named building. */
   const downloadSlipPdf = (hotel?: 'Saifee' | 'Burhani') => {
-    if (activeTab === 'arrival_slip') handleDownloadArrivalsPdf(hotel ?? activeHotelFilter);
+    if (activeTab === 'room_allocation') handleDownloadAllocationPdf(hotel ?? allocationBuilding);
+    else if (activeTab === 'arrival_slip') handleDownloadArrivalsPdf(hotel ?? activeHotelFilter);
     else if (activeTab === 'departure_list') handleDownloadDeparturesPdf(hotel ?? activeHotelFilter);
     else if (activeTab === 'roster') handleDownloadRosterPdf(hotel ?? activeHotelFilter);
     else if (activeTab === 'worker_summary') handleDownloadWorkerPdf(hotel ?? activeHotelFilter);
@@ -2708,7 +2749,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
               Daily reception slips
             </h3>
             <p className="mt-1 text-[13px] text-stone-600 truncate">
-              {readOnly ? 'Arrival slips and departure lists for one day, to view and print.' : 'Arrival, departure, turnover and roster sheets for one day, to print or download.'}
+              {readOnly ? 'Arrival slips, departure lists and room allocation for one day, to view and print.' : 'Arrival, departure, room allocation, turnover and roster sheets for one day, to print or download.'}
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className={`${modalClose} max-sm:w-10 max-sm:h-10`}>
@@ -2797,6 +2838,28 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 <span id="reception-slip-building-label" className={fieldLabel}>
                   Building
                 </span>
+                {activeTab === 'room_allocation' ? (
+                <div role="group" aria-labelledby="reception-slip-building-label" className={`${slipSegWrap} flex-wrap`}>
+                  {[
+                    { value: 'ALL', label: 'All', count: allocationAll.totals.rooms },
+                    ...allocationAll.buildings.map((b) => ({ value: b.building, label: b.building, count: b.stats.rooms })),
+                  ].map(({ value, label, count }) => {
+                    const selected = allocationBuilding.toLowerCase() === value.toLowerCase();
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setAllocationBuilding(value)}
+                        title={`${value === 'ALL' ? 'All buildings, in one report' : label}: ${count} rooms`}
+                        className={slipSegBtn(selected)}
+                      >
+                        {label} <span className="tabular-nums font-normal text-stone-500">({count})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                ) : (
                 <div role="group" aria-labelledby="reception-slip-building-label" className={slipSegWrap}>
                   {(
                     [
@@ -2817,7 +2880,36 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                     </button>
                   ))}
                 </div>
+                )}
               </div>
+
+              {activeTab === 'room_allocation' && (
+                <div>
+                  <span id="reception-slip-scope-label" className={fieldLabel}>
+                    Zaereen shown
+                  </span>
+                  <div role="group" aria-labelledby="reception-slip-scope-label" className={slipSegWrap}>
+                    <button
+                      type="button"
+                      aria-pressed={allocationScope === 'on_date'}
+                      onClick={() => setAllocationScope('on_date')}
+                      title="Zaereen in the room on the night of the chosen date"
+                      className={slipSegBtn(allocationScope === 'on_date')}
+                    >
+                      In the room that night
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={allocationScope === 'from_date'}
+                      onClick={() => setAllocationScope('from_date')}
+                      title="Also list every later allocation, marked Next"
+                      className={slipSegBtn(allocationScope === 'from_date')}
+                    >
+                      Include later stays
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Options for the current slip */}
               {(activeTab === 'arrival_slip' || activeTab === 'departure_list') && (
@@ -2893,7 +2985,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
             </div>
 
             {/* Output */}
-            <div className="flex items-center gap-2 lg:justify-end shrink-0 lg:mt-[23.5px]">
+            <div className="flex flex-wrap items-center gap-2 lg:justify-end shrink-0 lg:mt-[23.5px]">
               <button type="button" onClick={handlePrint} className={btn.secondary} title="Print the slip shown below">
                 <Printer className="w-4 h-4" />
                 <span>Print</span>
@@ -2907,6 +2999,17 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 <Download className="w-4 h-4" />
                 <span>Download PDF</span>
               </button>
+              {activeTab === 'room_allocation' && (
+                <button
+                  type="button"
+                  onClick={() => handleDownloadAllocationExcel()}
+                  className={btn.secondary}
+                  title={`Download the room allocation for ${allocationBuilding === 'ALL' ? 'all buildings' : allocationBuilding} as Excel`}
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>Excel</span>
+                </button>
+              )}
               <div className="lg:order-first">
                 <Dropdown
                   label="Other PDFs"
@@ -2921,6 +3024,52 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 >
                   {(close) => (
                     <div className="max-h-[60vh] overflow-y-auto">
+                      <MenuHeading>Room allocation, {selectedDate}</MenuHeading>
+                      <MenuItem
+                        icon={BedDouble}
+                        hint="Summary, then each building on its own page"
+                        onClick={() => {
+                          close();
+                          handleDownloadAllocationPdf('ALL');
+                        }}
+                      >
+                        All buildings PDF
+                      </MenuItem>
+                      <MenuItem
+                        icon={FileSpreadsheet}
+                        hint="Summary sheet and a sheet per building"
+                        onClick={() => {
+                          close();
+                          handleDownloadAllocationExcel('ALL');
+                        }}
+                      >
+                        All buildings Excel
+                      </MenuItem>
+                      {allocationAll.buildings.map((b) => (
+                        <React.Fragment key={b.building}>
+                          <MenuItem
+                            icon={Building2}
+                            hint={`${b.stats.rooms} rooms · ${b.stats.vacant} vacant`}
+                            onClick={() => {
+                              close();
+                              handleDownloadAllocationPdf(b.building);
+                            }}
+                          >
+                            {b.building} PDF
+                          </MenuItem>
+                          <MenuItem
+                            icon={FileSpreadsheet}
+                            onClick={() => {
+                              close();
+                              handleDownloadAllocationExcel(b.building);
+                            }}
+                          >
+                            {b.building} Excel
+                          </MenuItem>
+                        </React.Fragment>
+                      ))}
+                      {activeTab !== 'room_allocation' && (<>
+                      <MenuDivider />
                       <MenuHeading>{activeSlip.label}, one building</MenuHeading>
                       <MenuItem
                         icon={Building2}
@@ -2940,6 +3089,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       >
                         Burhani only
                       </MenuItem>
+                      </>)}
                       <MenuDivider />
                       <MenuHeading>Arrival slip, {selectedDate}</MenuHeading>
                       <MenuItem
@@ -3154,6 +3304,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 ? 'Daily Tour Roster — Arrivals & Departures (Grouped by Tour ID & Time)'
                 : activeTab === 'worker_summary'
                 ? 'Worker Room Operations & Timing Sheet (Base Room # ➔ Time ➔ Office & Tour ID)'
+                : activeTab === 'room_allocation'
+                ? `Room Allocation & Occupancy — ${allocationBuilding === 'ALL' ? 'All Buildings' : allocationBuilding}`
                 : 'Assistant Portal Upload Verification Sheet (Tour IDs & Rooms)'}
             </div>
             <div className="mt-2 text-xs font-semibold text-stone-700">
@@ -3172,6 +3324,14 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                     {formatSafeDateLabel(selectedDate, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
                   </span>{' '}
                   • Saifee Hotel & Burhani Hotel
+                </>
+              ) : activeTab === 'room_allocation' ? (
+                <>
+                  {allocationScope === 'on_date' ? 'In the rooms on the night of' : 'Staying on, and allocated after,'}{' '}
+                  <span className="text-brand-700 font-bold underline">
+                    {formatSafeDateLabel(selectedDate, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+                  </span>{' '}
+                  • {allocationReport.buildings.map((b) => b.building).join(', ') || 'No buildings'}
                 </>
               ) : (
                 <>
@@ -3256,7 +3416,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 </button>
               </div>
             </div>
-          ) : (
+          ) : activeTab === 'room_allocation' ? null : (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div className="p-2.5 rounded-lg bg-purple-50 border border-purple-200">
                 <span className="text-stone-500 text-[10px] uppercase font-bold block">Priority Room Turnovers</span>
@@ -3291,6 +3451,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
               </div>
             </div>
           )}
+
+          {activeTab === 'room_allocation' && <RoomAllocationSheet report={allocationReport} />}
 
           {/* Simple Arrival Slip Table (User requirement) */}
           {activeTab === 'arrival_slip' && (

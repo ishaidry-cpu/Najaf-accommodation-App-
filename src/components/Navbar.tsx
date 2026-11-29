@@ -1,3 +1,4 @@
+import type { ReceptionSlipTab } from './ReceptionDailySlipModal';
 import React, { useEffect, useLayoutEffect, useState } from 'react';
 import {
   Building2,
@@ -43,7 +44,7 @@ interface NavbarProps {
   onOpenRoleModal: () => void;
   onOpenPdfModal: (reportType?: any, tourId?: string) => void;
   onOpenUploadExcel: () => void;
-  onOpenReceptionSlip?: (tab?: 'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload') => void;
+  onOpenReceptionSlip?: (tab?: ReceptionSlipTab) => void;
   onOpenAToBReceipt?: () => void;
   roomsCount?: number;
   onOpenAddBuildingRooms?: () => void;
@@ -152,6 +153,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   /** A receptionist prints from two fixed entries: the daily slips and the tour manifest. */
   const receptionPrints = [
     { key: 'slips', label: 'Print slips', short: 'Slips', icon: Printer, hint: 'Arrival and departure slips', run: () => onOpenReceptionSlip?.('arrival_slip') },
+    { key: 'allocation', label: 'Room allocation', short: 'Allocation', icon: BedDouble, hint: 'Room allocation and occupancy, every building', run: () => onOpenReceptionSlip?.('room_allocation') },
     { key: 'manifest', label: 'Tour manifest', short: 'Manifest', icon: FileText, hint: 'View and print a tour manifest', run: () => onOpenPdfModal('tour_manifest') },
   ];
   useEffect(() => {
@@ -174,6 +176,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           </MenuItem>
           <MenuItem icon={Printer} onClick={() => { close(); onOpenReceptionSlip('departure_list'); }} hint="Rooms freeing up today">
             Departure list
+          </MenuItem>
+          <MenuItem icon={BedDouble} onClick={() => { close(); onOpenReceptionSlip('room_allocation'); }} hint="Every building: rooms, occupants, vacancies · PDF or Excel">
+            Room allocation
           </MenuItem>
         </>
       )}
@@ -439,7 +444,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             );
           })}
-          {isReceptionist && receptionPrints.map(({ key, short, icon: Icon, run }) => (
+          {/* The bottom bar has five places: room allocation stays in the More menu. */}
+          {isReceptionist && receptionPrints.filter((p) => p.key !== 'allocation').map(({ key, short, icon: Icon, run }) => (
             <button key={key} type="button" onClick={run}
               className="relative flex flex-col items-center justify-center gap-1 text-xs cursor-pointer text-stone-500 font-medium">
               <Icon className="w-[22px] h-[22px]" strokeWidth={1.8} />

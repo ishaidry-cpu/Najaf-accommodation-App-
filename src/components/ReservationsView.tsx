@@ -1,3 +1,4 @@
+import type { ReceptionSlipTab } from './ReceptionDailySlipModal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
@@ -248,7 +249,7 @@ interface ReservationsViewProps {
   onOpenAccountsSlip: (reservation: Reservation) => void;
   onOpenAToBSlip?: (reservation?: Reservation | null, selectedIds?: string[]) => void;
   onOpenBToASlip?: (reservation?: Reservation | null, selectedIds?: string[]) => void;
-  onOpenReceptionSlip?: (tab?: 'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload') => void;
+  onOpenReceptionSlip?: (tab?: ReceptionSlipTab) => void;
   onOpenAddZaer?: () => void;
   onOpenAddTourGroup?: () => void;
   onOpenPdfModal?: () => void;

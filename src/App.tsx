@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ReceptionSlipTab } from './components/ReceptionDailySlipModal';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   Building2, 
@@ -130,11 +131,11 @@ export default function App() {
   const [isExcelUploadOpen, setIsExcelUploadOpen] = useState(false);
   const [isReceptionSlipOpen, setIsReceptionSlipOpen] = useState(false);
   const [receptionSlipInitialTab, setReceptionSlipInitialTab] = useState<
-    'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload'
+    ReceptionSlipTab
   >('arrival_slip');
 
   const handleOpenReceptionSlip = (
-    tab: 'arrival_slip' | 'departure_list' | 'turnover' | 'roster' | 'worker_summary' | 'portal_upload' = 'arrival_slip'
+    tab: ReceptionSlipTab = 'arrival_slip'
   ) => {
     setReceptionSlipInitialTab(tab);
     setIsReceptionSlipOpen(true);

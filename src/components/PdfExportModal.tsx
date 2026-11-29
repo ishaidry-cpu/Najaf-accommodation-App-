@@ -214,9 +214,9 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     return tourSummaries.find((t) => t.tourId === tourIdFilter);
   }, [tourSummaries, tourIdFilter]);
 
-  const handleExport = (overrideBuilding?: string) => {
+  const handleExport = () => {
     setIsGenerating(true);
-    const finalBuilding = overrideBuilding || buildingFilter;
+    const finalBuilding = buildingFilter;
     try {
       generateAdministrativePdf(reservations, rooms, {
         reportType,
@@ -526,7 +526,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                 onChange={(e) => setBuildingFilter(e.target.value)}
                 className={`${field} cursor-pointer`}
               >
-                <option value="ALL">All buildings ({buildings.join(', ')})</option>
+                <option value="ALL">All buildings, each on its own pages ({buildings.join(', ')})</option>
                 {buildings.map((bldg) => {
                   const count = rooms.filter((r) => normalizeBuildingName(r.building).toLowerCase() === bldg.toLowerCase()).length;
                   return (
@@ -578,24 +578,6 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           </span>
 
           <button type="button" onClick={onClose} className={btn.ghost}>Cancel</button>
-          <button
-            type="button"
-            disabled={isGenerating}
-            onClick={() => handleExport('Saifee')}
-            className={btn.secondary}
-            title="Download only Saifee Hotel records"
-          >
-            Saifee only
-          </button>
-          <button
-            type="button"
-            disabled={isGenerating}
-            onClick={() => handleExport('Burhani')}
-            className={btn.secondary}
-            title="Download only Burhani Hotel records"
-          >
-            Burhani only
-          </button>
           <button type="button" onClick={() => handleExport()} disabled={isGenerating} className={`${btn.primary} max-w-full max-sm:basis-full`}>
             <Download className="w-4 h-4 shrink-0" />
             <span className="truncate">

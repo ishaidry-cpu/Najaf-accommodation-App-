@@ -2,7 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Reservation, Room } from '../types';
 import { normalizeDate } from './excelService';
-import { getRoomBedCount } from './storage';
+import { getDistinctBuildings, getRoomBedCount, normalizeBuildingName } from './storage';
 
 export interface PdfExportOptions {
   reportType: 'all_reservations' | 'category_upgrades' | 'rooms_inventory' | 'tour_manifest';
@@ -11,6 +11,78 @@ export interface PdfExportOptions {
   arrivalDateFilter?: string;
   includeSignatures?: boolean;
 }
+
+const sameBuilding = (a?: string, b?: string) =>
+  normalizeBuildingName(a).toLowerCase() === normalizeBuildingName(b).toLowerCase();
+
+interface BuildingSplit<T> {
+  single: boolean;
+  sections: { building: string; rooms: number; items: T[] }[];
+  unallotted: T[];
+}
+
+/**
+ * Splits records by building: one named building, or every building the inventory and
+ * the records know (core buildings first, then any added ones), plus the records with no building.
+ */
+function splitByBuilding<T>(items: T[], buildingOf: (t: T) => string | undefined, rooms: Room[], filter?: string): BuildingSplit<T> {
+  const roomCount = (b: string) => rooms.filter((r) => sameBuilding(r.building, b)).length;
+  if (filter && filter !== 'ALL') {
+    const b = normalizeBuildingName(filter) || filter;
+    return { single: true, sections: [{ building: b, rooms: roomCount(b), items: items.filter((t) => sameBuilding(buildingOf(t), b)) }], unallotted: [] };
+  }
+  const names = getDistinctBuildings(rooms);
+  for (const t of items) {
+    const b = normalizeBuildingName(buildingOf(t));
+    if (b && !names.some((n) => n.toLowerCase() === b.toLowerCase())) names.push(b);
+  }
+  return {
+    single: false,
+    sections: names
+      .map((b) => ({ building: b, rooms: roomCount(b), items: items.filter((t) => sameBuilding(buildingOf(t), b)) }))
+      .filter((sec) => sec.rooms > 0 || sec.items.length > 0),
+    unallotted: items.filter((t) => !normalizeBuildingName(buildingOf(t))),
+  };
+}
+
+/**
+ * Prints each building's section on its own page. With every building, empty sections are
+ * skipped unless `keepEmpty`; something is always printed so the footer has a table to follow.
+ */
+function printByBuilding<T>(
+  doc: jsPDF,
+  split: BuildingSplit<T>,
+  startY: number,
+  render: (title: string, list: T[], y: number) => number,
+  titles: { single: (b: string, rooms: number) => string; part: (n: number, b: string, rooms: number) => string; unallotted: (n: number) => string },
+  keepEmpty = false
+) {
+  let sections = split.single || keepEmpty ? split.sections : split.sections.filter((sec) => sec.items.length > 0);
+  if (sections.length === 0 && split.unallotted.length === 0) {
+    sections = split.sections.length ? split.sections.slice(0, 1) : [{ building: 'All buildings', rooms: 0, items: [] }];
+  }
+  let y = startY;
+  let part = 0;
+  sections.forEach((sec) => {
+    if (part > 0) {
+      doc.addPage();
+      y = 40;
+    }
+    part += 1;
+    y = render(split.single ? titles.single(sec.building, sec.rooms) : titles.part(part, sec.building, sec.rooms), sec.items, y);
+  });
+  if (split.unallotted.length > 0) {
+    if (part > 0) {
+      doc.addPage();
+      y = 40;
+    }
+    part += 1;
+    render(titles.unallotted(part), split.unallotted, y);
+  }
+}
+
+const roomsNote = (n: number) => (n > 0 ? ` (${n} ROOMS)` : '');
+const hotelUpper = (b: string) => b.toUpperCase();
 
 export function generateAdministrativePdf(
   reservations: Reservation[],
@@ -39,7 +111,7 @@ export function generateAdministrativePdf(
     filteredReservations = filteredReservations.filter((r) => r.tourId === options.tourIdFilter || r.tourRefNo === options.tourIdFilter);
   }
   if (options.buildingFilter && options.buildingFilter !== 'ALL') {
-    filteredReservations = filteredReservations.filter((r) => r.building === options.buildingFilter);
+    filteredReservations = filteredReservations.filter((r) => sameBuilding(r.building, options.buildingFilter));
   }
   if (options.arrivalDateFilter && options.arrivalDateFilter !== 'ALL') {
     filteredReservations = filteredReservations.filter((r) => {
@@ -109,7 +181,7 @@ export function generateAdministrativePdf(
       { label: 'ROOMS ALLOTTED', val: `${allottedCount} Allotted`, color: [22, 101, 52] },
       { label: 'PENDING ALLOTMENT', val: `${unallottedCount} Pending`, highlight: unallottedCount > 0 },
       { label: 'SPECIAL GUESTS', val: specialGuestsCount > 0 ? `★ ${specialGuestsCount} Special` : '0 Special', color: specialGuestsCount > 0 ? [180, 83, 9] : undefined },
-      { label: 'HOTEL PRINT MODE', val: options.buildingFilter === 'ALL' ? 'Both (Saifee & Burhani)' : `${options.buildingFilter} Hotel` },
+      { label: 'HOTEL PRINT MODE', val: !options.buildingFilter || options.buildingFilter === 'ALL' ? 'All buildings' : options.buildingFilter },
     ];
 
     statCards.forEach((stat, idx) => {
@@ -193,7 +265,7 @@ export function generateAdministrativePdf(
       { label: 'ROOMS ALLOTTED', val: `${allottedCount} Rooms`, color: [22, 101, 52] },
       { label: 'PENDING ALLOTMENT', val: `${unallottedCount} Pending`, highlight: unallottedCount > 0 },
       { label: 'SPECIAL GUESTS', val: specialGuestsCount > 0 ? `★ ${specialGuestsCount}` : '0', color: specialGuestsCount > 0 ? [180, 83, 9] : undefined },
-      { label: 'BUILDING MODE', val: options.buildingFilter === 'ALL' ? 'Both Hotels' : `${options.buildingFilter} Hotel` },
+      { label: 'BUILDING MODE', val: !options.buildingFilter || options.buildingFilter === 'ALL' ? 'All buildings' : options.buildingFilter },
     ];
 
     statCards.forEach((stat, idx) => {
@@ -334,22 +406,11 @@ export function generateAdministrativePdf(
       return (doc as any).lastAutoTable.finalY + 20;
     };
 
-    if (options.buildingFilter === 'Saifee') {
-      const saifeeRooms = rooms.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      renderInventoryTable('SAIFEE HOTEL — ROOM INVENTORY AUDIT (70 ROOMS)', saifeeRooms, currentY);
-    } else if (options.buildingFilter === 'Burhani') {
-      const burhaniRooms = rooms.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-      renderInventoryTable('BURHANI HOTEL — ROOM INVENTORY AUDIT (44 ROOMS)', burhaniRooms, currentY);
-    } else {
-      // Joined & Bifurcated with page break
-      const saifeeRooms = rooms.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      const burhaniRooms = rooms.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-
-      renderInventoryTable('PART 1: SAIFEE HOTEL (70 ROOMS) — INVENTORY & AVAILABILITY', saifeeRooms, currentY);
-      doc.addPage();
-      currentY = 40;
-      renderInventoryTable('PART 2: BURHANI HOTEL (44 ROOMS) — INVENTORY & AVAILABILITY', burhaniRooms, currentY);
-    }
+    printByBuilding(doc, splitByBuilding(rooms, (r) => r.building, rooms, options.buildingFilter), currentY, renderInventoryTable, {
+      single: (b, n) => `${hotelUpper(b)} — ROOM INVENTORY AUDIT${roomsNote(n)}`,
+      part: (i, b, n) => `PART ${i}: ${hotelUpper(b)}${roomsNote(n)} — INVENTORY & AVAILABILITY`,
+      unallotted: (i) => `PART ${i}: ROOMS WITH NO BUILDING`,
+    }, true);
   } else if (options.reportType === 'category_upgrades') {
     const renderUpgradesTable = (hotelTitle: string, list: Reservation[], startAtY: number) => {
       doc.setFillColor(18, 78, 57); // #124E39
@@ -421,31 +482,11 @@ export function generateAdministrativePdf(
       return (doc as any).lastAutoTable.finalY + 20;
     };
 
-    if (options.buildingFilter === 'Saifee') {
-      const saifeeList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      renderUpgradesTable('SAIFEE HOTEL — CATEGORY B TO A UPGRADES (70 ROOMS)', saifeeList, currentY);
-    } else if (options.buildingFilter === 'Burhani') {
-      const burhaniList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-      renderUpgradesTable('BURHANI HOTEL — CATEGORY B TO A UPGRADES (44 ROOMS)', burhaniList, currentY);
-    } else {
-      // Joined & Bifurcated
-      const saifeeList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      const burhaniList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-      const unallottedList = filteredReservations.filter(
-        (r) => !r.building || (!r.building.toLowerCase().includes('saifee') && !r.building.toLowerCase().includes('burhani'))
-      );
-
-      renderUpgradesTable('PART 1: SAIFEE HOTEL — CATEGORY B TO A UPGRADE AUDIT', saifeeList, currentY);
-      doc.addPage();
-      currentY = 40;
-      renderUpgradesTable('PART 2: BURHANI HOTEL — CATEGORY B TO A UPGRADE AUDIT', burhaniList, currentY);
-
-      if (unallottedList.length > 0) {
-        doc.addPage();
-        currentY = 40;
-        renderUpgradesTable('PART 3: UNALLOTTED ZAEREEN UPGRADES', unallottedList, currentY);
-      }
-    }
+    printByBuilding(doc, splitByBuilding(filteredReservations, (r) => r.building, rooms, options.buildingFilter), currentY, renderUpgradesTable, {
+      single: (b, n) => `${hotelUpper(b)} — CATEGORY B TO A UPGRADES${roomsNote(n)}`,
+      part: (i, b) => `PART ${i}: ${hotelUpper(b)} — CATEGORY B TO A UPGRADE AUDIT`,
+      unallotted: (i) => `PART ${i}: UNALLOTTED ZAEREEN UPGRADES`,
+    });
   } else if (options.reportType === 'tour_manifest') {
     // DEDICATED TOUR ID SPECIFIC LODGING MANIFEST (Includes full names of all pax, ITS IDs, family, room allocations, timings, and special guest requirements)
     const renderTourManifestTable = (hotelTitle: string, list: Reservation[], startAtY: number) => {
@@ -558,35 +599,12 @@ export function generateAdministrativePdf(
       return (doc as any).lastAutoTable.finalY + 20;
     };
 
-    if (options.buildingFilter === 'Saifee') {
-      const saifeeList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      renderTourManifestTable(`TOUR MANIFEST — SAIFEE HOTEL (70 ROOMS) — ${options.tourIdFilter && options.tourIdFilter !== 'ALL' ? `TOUR: ${options.tourIdFilter}` : 'ALL TOURS'}`, saifeeList, currentY);
-    } else if (options.buildingFilter === 'Burhani') {
-      const burhaniList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-      renderTourManifestTable(`TOUR MANIFEST — BURHANI HOTEL (44 ROOMS) — ${options.tourIdFilter && options.tourIdFilter !== 'ALL' ? `TOUR: ${options.tourIdFilter}` : 'ALL TOURS'}`, burhaniList, currentY);
-    } else {
-      // ALL HOTELS: JOINED & BIFURCATED WITH PAGE BREAKS
-      const saifeeList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      const burhaniList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-      const unallottedList = filteredReservations.filter(
-        (r) => !r.building || (!r.building.toLowerCase().includes('saifee') && !r.building.toLowerCase().includes('burhani'))
-      );
-
-      // Part 1: Saifee Hotel
-      renderTourManifestTable(`PART 1: SAIFEE HOTEL — TOUR MANIFEST (${options.tourIdFilter && options.tourIdFilter !== 'ALL' ? `TOUR: ${options.tourIdFilter}` : 'ALL TOURS'})`, saifeeList, currentY);
-
-      // Page break for Part 2: Burhani Hotel
-      doc.addPage();
-      currentY = 40;
-      renderTourManifestTable(`PART 2: BURHANI HOTEL — TOUR MANIFEST (${options.tourIdFilter && options.tourIdFilter !== 'ALL' ? `TOUR: ${options.tourIdFilter}` : 'ALL TOURS'})`, burhaniList, currentY);
-
-      // If any unallotted zaereen exist, add Part 3 on clean page
-      if (unallottedList.length > 0) {
-        doc.addPage();
-        currentY = 40;
-        renderTourManifestTable('PART 3: UNALLOTTED ZAEREEN (PENDING HOTEL ROOM ALLOTMENT)', unallottedList, currentY);
-      }
-    }
+    const tourLabel = options.tourIdFilter && options.tourIdFilter !== 'ALL' ? `TOUR: ${options.tourIdFilter}` : 'ALL TOURS';
+    printByBuilding(doc, splitByBuilding(filteredReservations, (r) => r.building, rooms, options.buildingFilter), currentY, renderTourManifestTable, {
+      single: (b, n) => `TOUR MANIFEST — ${hotelUpper(b)}${roomsNote(n)} — ${tourLabel}`,
+      part: (i, b) => `PART ${i}: ${hotelUpper(b)} — TOUR MANIFEST (${tourLabel})`,
+      unallotted: (i) => `PART ${i}: UNALLOTTED ZAEREEN (PENDING HOTEL ROOM ALLOTMENT)`,
+    });
   } else {
     // All reservations manifest - BIFURCATED AS PER HOTELS (Includes Pax Names)
     const renderManifestTable = (hotelTitle: string, list: Reservation[], startAtY: number) => {
@@ -669,35 +687,11 @@ export function generateAdministrativePdf(
       return (doc as any).lastAutoTable.finalY + 20;
     };
 
-    if (options.buildingFilter === 'Saifee') {
-      const saifeeList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      renderManifestTable('SAIFEE HOTEL — SEPARATE BUILDING LODGING MANIFEST (70 ROOMS)', saifeeList, currentY);
-    } else if (options.buildingFilter === 'Burhani') {
-      const burhaniList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-      renderManifestTable('BURHANI HOTEL — SEPARATE BUILDING LODGING MANIFEST (44 ROOMS)', burhaniList, currentY);
-    } else {
-      // ALL HOTELS: JOINED & BIFURCATED WITH PAGE BREAKS (Prompt: "different buildings can be printed seperately and when joined it can be done too")
-      const saifeeList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('saifee'));
-      const burhaniList = filteredReservations.filter((r) => (r.building || '').toLowerCase().includes('burhani'));
-      const unallottedList = filteredReservations.filter(
-        (r) => !r.building || (!r.building.toLowerCase().includes('saifee') && !r.building.toLowerCase().includes('burhani'))
-      );
-
-      // Part 1: Saifee Hotel
-      renderManifestTable('PART 1: SAIFEE HOTEL (70 ROOMS) — LODGING MANIFEST', saifeeList, currentY);
-
-      // Page break for Part 2: Burhani Hotel
-      doc.addPage();
-      currentY = 40;
-      renderManifestTable('PART 2: BURHANI HOTEL (44 ROOMS) — LODGING MANIFEST', burhaniList, currentY);
-
-      // If any unallotted zaereen exist, add Part 3 on clean page
-      if (unallottedList.length > 0) {
-        doc.addPage();
-        currentY = 40;
-        renderManifestTable('PART 3: UNALLOTTED ZAEREEN (PENDING HOTEL ALLOTMENT)', unallottedList, currentY);
-      }
-    }
+    printByBuilding(doc, splitByBuilding(filteredReservations, (r) => r.building, rooms, options.buildingFilter), currentY, renderManifestTable, {
+      single: (b, n) => `${hotelUpper(b)} — SEPARATE BUILDING LODGING MANIFEST${roomsNote(n)}`,
+      part: (i, b, n) => `PART ${i}: ${hotelUpper(b)}${roomsNote(n)} — LODGING MANIFEST`,
+      unallotted: (i) => `PART ${i}: UNALLOTTED ZAEREEN (PENDING HOTEL ALLOTMENT)`,
+    });
   }
 
   // Footer / Signatures
@@ -744,8 +738,8 @@ export function generateAdministrativePdf(
   }
 
   const hotelSuffix = options.buildingFilter && options.buildingFilter !== 'ALL'
-    ? `_${options.buildingFilter}_Hotel`
-    : '_Joined_Bifurcated_Hotels';
+    ? `_${options.buildingFilter.replace(/[^a-z0-9]+/gi, '_')}`
+    : '_All_buildings';
   const arrivalSuffix = options.arrivalDateFilter && options.arrivalDateFilter !== 'ALL'
     ? `_Arrival_${options.arrivalDateFilter}`
     : '';
