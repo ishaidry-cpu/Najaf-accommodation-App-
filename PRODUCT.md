@@ -30,7 +30,7 @@ Sync.
 
 - NKERP is the upstream system. The app pulls applicants, stays and room allocations every minute and on
   demand, and pushes allocations only through **Sync to NKERP** (preview first, then apply).
-- Screens: Overview, Zaereen, Rooms, AI Planner, Approvals (Najaf and Karbala tour approvals), B→A shifts
+- Screens: Overview, Zaereen, Rooms, AI Planner, Approvals (Najaf and Karbala tour approvals), Reshuffle (what-if replan of approved tours with a hotel option), B→A shifts
   (category upgrades and accounts slips), NKERP sync, Najaf emails.
 - Printed and PDF documents: arrival slip, departure list, tour manifest, B→A and A→B accounts slips.
 - Hosted as the Cloudflare Worker `najaf-accommodation`; opens without a sign-in.

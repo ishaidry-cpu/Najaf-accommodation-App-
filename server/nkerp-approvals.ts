@@ -138,7 +138,7 @@ export function itineraryOf(row: NkRecord): Pick<ApprovalTour, 'itinerarySaved' 
     arrivalAt: str(first.ArrivalDateTimeZone), departureCode: str(first.DepartureTransportCode), departureAt: str(first.DepartureDateTimeZone) } : null };
 }
 
-const chatMessages = (r: NkRecord, toId: number): ApprovalTour['messages'] => (r.listChat || []).map((m: NkRecord) => ({
+export const chatMessages = (r: NkRecord, toId: number): ApprovalTour['messages'] => (r.listChat || []).map((m: NkRecord) => ({
   text: str(m.Message), at: str(m.CreatedOn), sender: str(m.SenderName),
   fromOperator: int(m.SenderId) === toId || int(m.SenderGroupId) === 4 }));
 

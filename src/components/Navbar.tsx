@@ -21,6 +21,7 @@ import {
   Loader2,
   Sparkles,
   BadgeCheck,
+  Shuffle,
   PanelLeftClose,
   PanelLeftOpen,
   MoreHorizontal,
@@ -33,7 +34,7 @@ import { Dropdown, MenuItem, MenuDivider, MenuHeading } from './ui';
 import type { NkerpSyncState } from '../hooks/useNkerpSync';
 import type { PullStatus } from '../services/api';
 
-export type AppTab = 'dashboard' | 'reservations' | 'planner' | 'approvals' | 'upgrades' | 'rooms' | 'sync' | 'emails';
+export type AppTab = 'dashboard' | 'reservations' | 'planner' | 'approvals' | 'reshuffle' | 'upgrades' | 'rooms' | 'sync' | 'emails';
 
 interface NavbarProps {
   activeTab: AppTab;
@@ -58,7 +59,7 @@ interface NavbarProps {
 type NavItem = { tab: AppTab; label: string; short: string; icon: React.ElementType };
 type NavGroup = { heading: string; items: NavItem[] };
 
-/** The rail groups the eight screens by the job they belong to. */
+/** The rail groups the nine screens by the job they belong to. */
 const NAV_GROUPS: NavGroup[] = [
   {
     heading: 'Reception',
@@ -73,6 +74,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { tab: 'planner', label: 'AI Planner', short: 'Planner', icon: Sparkles },
       { tab: 'approvals', label: 'Approvals', short: 'Approve', icon: BadgeCheck },
+      { tab: 'reshuffle', label: 'Reshuffle', short: 'Reshuffle', icon: Shuffle },
       { tab: 'upgrades', label: 'B→A shifts', short: 'B→A', icon: Repeat2 },
     ],
   },

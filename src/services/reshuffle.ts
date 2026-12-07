@@ -1,0 +1,452 @@
+/**
+ * Reshuffle: a what-if plan for Tour IDs NKERP has already approved. It takes every approved Tour ID arriving in
+ * a window, sets its approved city stays aside and plans the group again against scenario limits (Najaf 290 and
+ * Karbala 390 Faiz pax at a time by default), with one new option: a group from an allowed office may stay in a
+ * hotel for its Karbala trip, its Najaf trip, or both.
+ *
+ * The plan, in this order of importance:
+ *  1. move as few groups to a hotel as possible (so the largest groups go first);
+ *  2. then change as few approved city stays as possible;
+ *  3. then keep as many Faiz pax-nights in Faiz as possible.
+ * It is solved exactly (integer programming), not by trial and error.
+ *
+ * City stays follow the approval engine (approvalPlanner.ts): a chat request (dates or sequence) is followed as
+ * written; otherwise the balanced split (equal nights, Karbala one extra night when odd), with only the order
+ * chosen. A group whose approved stays are uneven with no chat request may keep them or take the balanced split,
+ * and a group approved for one city only keeps that. With "keep approved stays", each group may also keep exactly
+ * what is approved now. A Tour ID always moves as a whole, and Tour IDs the Tour Operator asked in chat to link
+ * get the same hotel choice (and the same order when their trips match).
+ *
+ * Days are counted the way NKERP's dashboard (column A) counts them: a city stay counts from its arrival to the day
+ * before the transfer, and the last city also counts the departure day. Tours outside the window keep their
+ * approved load, read from the dashboard. Nothing here writes to NKERP.
+ */
+import solver from 'javascript-lp-solver';
+import {
+  addDays, CITIES, CITY_NAME, type ChatMessage, type City, type DayCell, daysBetween, fmtDay, localDay, readChat, type Segment,
+  segmentProblems, splitInOrder,
+} from './approvalPlanner';
+
+/** One approved Tour ID as NKERP's Approved list gives it, with its chat box. */
+export interface ReshuffleTour {
+  id: number;
+  ref: string;
+  office: string;
+  toName: string;
+  partnerOffice: string;
+  /** NKERP instants (UTC, no suffix). */
+  arrivalAt: string;
+  departureAt: string;
+  paxTotal: number;
+  paxFaiz: number;
+  paxHotel: number;
+  /** The approved city stays (NKERP's active city plan). */
+  approved: Segment[];
+  messages: ChatMessage[];
+}
+
+export interface ReshuffleSnapshot {
+  collectedAt: string | null;
+  /** The arrival window that was read (Baghdad dates). */
+  window: { from: string; to: string } | null;
+  tours: ReshuffleTour[];
+  /** NKERP's Accommodation Status dashboard, both cities, from the window start through the last departure. */
+  dashboard: DayCell[];
+  errors: string[];
+}
+
+export interface ReshuffleSettings {
+  /** Arrival window of the Tour IDs to reshuffle (Baghdad dates, inclusive). */
+  from: string;
+  to: string;
+  limits: Record<City, number>;
+  /** Offices whose groups may go to a hotel: words matched in the office, Tour Operator or partner office name. Blank: any office. */
+  hotelOffices: string;
+  /** A group may stay in a hotel for both trips (otherwise one trip at most). */
+  allowBothHotel: boolean;
+  /** A group may keep exactly the city stays approved now. */
+  keepApproved: boolean;
+}
+
+export const defaultReshuffleSettings = (today: string): ReshuffleSettings => ({
+  from: today, to: addDays(today, 15), limits: { NAJAF: 290, KARBALA: 390 },
+  hotelOffices: 'Karachi, UAE, Mumbai', allowBothHotel: true, keepApproved: true,
+});
+
+const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
+export function normalizeReshuffleSettings(input: unknown, today: string): ReshuffleSettings {
+  const d = defaultReshuffleSettings(today);
+  const x = (input && typeof input === 'object' ? input : {}) as Partial<ReshuffleSettings>;
+  const limit = (v: unknown, fallback: number) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n >= 0 && n <= 5000 ? n : fallback;
+  };
+  const from = isDay(x.from) ? x.from : d.from;
+  let to = isDay(x.to) ? x.to : d.to;
+  if (to < from) to = from;
+  if (daysBetween(from, to) > 120) to = addDays(from, 120);
+  return {
+    from, to,
+    limits: { NAJAF: limit(x.limits?.NAJAF, d.limits.NAJAF), KARBALA: limit(x.limits?.KARBALA, d.limits.KARBALA) },
+    hotelOffices: typeof x.hotelOffices === 'string' ? x.hotelOffices.slice(0, 300) : d.hotelOffices,
+    allowBothHotel: typeof x.allowBothHotel === 'boolean' ? x.allowBothHotel : d.allowBothHotel,
+    keepApproved: typeof x.keepApproved === 'boolean' ? x.keepApproved : d.keepApproved,
+  };
+}
+
+// ------------------------------------------------------------------------------------------------ helpers
+
+export const tripStart = (t: Pick<ReshuffleTour, 'arrivalAt'>) => localDay(t.arrivalAt);
+export const tripEnd = (t: Pick<ReshuffleTour, 'departureAt'>) => localDay(t.departureAt);
+/** The name the report shows: the office, else the Tour Operator, else the partner office. */
+export const officeName = (t: Pick<ReshuffleTour, 'office' | 'toName' | 'partnerOffice'>) =>
+  (t.office || t.toName || t.partnerOffice).replace(/\s+/g, ' ').trim();
+export const tourLabel = (ref: string) => ref.replace(/^NKERP\/TOUR\//, '');
+const sameSegments = (a: Segment[], b: Segment[]) =>
+  a.length === b.length && a.every((s, i) => s.city === b[i].city && s.start === b[i].start && s.end === b[i].end);
+const key = (city: City, date: string) => `${city}|${date}`;
+
+/** The words that pick the offices allowed to go to a hotel ("Karachi, UAE, Mumbai"). */
+export const officeWords = (text: string) => text.split(/[,;\n]+/).map(w => w.trim().toLowerCase()).filter(Boolean);
+export function officeAllowed(t: Pick<ReshuffleTour, 'office' | 'toName' | 'partnerOffice'>, words: string[]) {
+  if (!words.length) return true;
+  const name = `${t.office} ${t.toName} ${t.partnerOffice}`.toLowerCase();
+  return words.some(w => name.includes(w));
+}
+
+/** City-days a set of stays fills on NKERP's dashboard: arrival to the day before transfer; the last city also its departure day. */
+export function presence(segments: Segment[]): { city: City; date: string }[] {
+  const out: { city: City; date: string }[] = [];
+  segments.forEach((s, i) => {
+    const last = i === segments.length - 1 ? s.end : addDays(s.end, -1);
+    for (let d = s.start; d <= last; d = addDays(d, 1)) out.push({ city: s.city, date: d });
+  });
+  return out;
+}
+
+/** One stay per city, in order, without the duplicate rows NKERP sometimes keeps active. */
+function cleanSegments(segments: Segment[]) {
+  const out: Segment[] = [];
+  for (const s of segments) if (!out.some(o => o.city === s.city && o.start === s.start && o.end === s.end)) out.push(s);
+  return out.sort((a, b) => a.start.localeCompare(b.start));
+}
+
+// ------------------------------------------------------------------------------------------------ model
+
+export type StayRule = 'chat-dates' | 'chat-order' | 'balanced' | 'uneven-approved' | 'one-city';
+export const STAY_RULE_LABEL: Record<StayRule, string> = {
+  'chat-dates': 'Chat request (dates)', 'chat-order': 'Chat request (sequence)', balanced: 'Balanced split, order free',
+  'uneven-approved': 'Approved stays uneven, no chat request', 'one-city': 'Approved for one city',
+};
+
+interface Option {
+  tour: number;
+  segments: Segment[];
+  hotel: City[];
+  /** City-days filled in Faiz. */
+  fills: string[];
+  changed: boolean;
+  faizNights: number;
+}
+
+export interface PlannedTour {
+  tour: ReshuffleTour;
+  rule: StayRule;
+  /** The stays this plan gives the group. */
+  segments: Segment[];
+  /** Cities where the group stays in a hotel instead of Faiz. */
+  hotel: City[];
+  /** The city stays (dates or order) differ from what is approved now. */
+  changed: boolean;
+  /** Faiz pax × nights still in Faiz. */
+  faizNights: number;
+  /** The office may go to a hotel under these settings. */
+  hotelAllowed: boolean;
+  /** Tour IDs this one is linked to in chat (moved together). */
+  linked: string[];
+}
+
+export type ChangeKind = 'hotel-both' | 'hotel-karbala' | 'hotel-najaf' | 'hotel-only-city' | 'order' | 'dates' | 'none';
+export function changeKind(p: Pick<PlannedTour, 'hotel' | 'segments' | 'changed' | 'tour'>): ChangeKind {
+  if (p.hotel.length) {
+    const cities = new Set(p.segments.map(s => s.city));
+    if (p.hotel.length === cities.size) return cities.size === 1 ? 'hotel-only-city' : 'hotel-both';
+    return p.hotel[0] === 'KARBALA' ? 'hotel-karbala' : 'hotel-najaf';
+  }
+  if (!p.changed) return 'none';
+  return p.segments[0]?.city !== p.tour.approved[0]?.city ? 'order' : 'dates';
+}
+export const CHANGE_LABEL: Record<ChangeKind, string> = {
+  'hotel-both': 'Hotel both trips', 'hotel-karbala': 'Hotel in Karbala', 'hotel-najaf': 'Hotel in Najaf',
+  'hotel-only-city': 'Hotel (whole stay)', order: 'Order swapped', dates: 'Dates changed', none: 'No change',
+};
+
+export interface DayRow { date: string; city: City; limit: number; now: number; after: number; others: number }
+
+export interface ReshuffleReport {
+  settings: ReshuffleSettings;
+  collectedAt: string | null;
+  /** Approved Tour IDs arriving in the window with Faiz pax, planned again. */
+  planned: PlannedTour[];
+  /** Approved hotel-only Tour IDs arriving in the window: no Faiz load, left as approved. */
+  hotelOnly: ReshuffleTour[];
+  hotelMoves: PlannedTour[];
+  swaps: PlannedTour[];
+  unchanged: PlannedTour[];
+  days: DayRow[];
+  peaks: { now: Record<City, number>; after: Record<City, number> };
+  /** City-days over the limit with the approved stays, and with this plan. */
+  overNow: number;
+  overAfter: number;
+  faizNights: { requested: number; kept: number };
+  /** No plan fits the limits under these settings; `planned` then keeps the approved stays. */
+  infeasible: boolean;
+  /** The solver hit its time limit: the plan fits but may not be the best possible. */
+  timedOut: boolean;
+  /** Offices matched by the hotel-office words, with their Faiz groups in the window. */
+  matchedOffices: string[];
+  notes: string[];
+  ms: number;
+}
+
+/** The stays a group may take, by the approval engine's rules. */
+function stayChoices(t: ReshuffleTour, keepApproved: boolean): { rule: StayRule; choices: Segment[][] } {
+  const start = tripStart(t), end = tripEnd(t);
+  const approved = cleanSegments(t.approved);
+  const approvedOk = approved.length > 0 && !segmentProblems(approved, start, end).length;
+  const balanced = [splitInOrder(start, end, 'KARBALA'), splitInOrder(start, end, 'NAJAF')].filter(s => s.length);
+  const chat = readChat(t.messages, { start, end });
+  let rule: StayRule;
+  let choices: Segment[][];
+  if (chat.segments && !segmentProblems(chat.segments, start, end).length) { rule = 'chat-dates'; choices = [chat.segments]; }
+  else if (chat.order) { rule = 'chat-order'; choices = [splitInOrder(start, end, chat.order)].filter(s => s.length); }
+  else if (!approvedOk || balanced.some(b => sameSegments(b, approved))) { rule = 'balanced'; choices = balanced; }
+  else if (new Set(approved.map(s => s.city)).size === 1) { rule = 'one-city'; choices = [approved]; }
+  else { rule = 'uneven-approved'; choices = [approved, ...balanced]; }
+  if (keepApproved && approvedOk) choices = [approved, ...choices];
+  const unique: Segment[][] = [];
+  for (const c of choices) if (c.length && !unique.some(u => sameSegments(u, c))) unique.push(c);
+  return { rule, choices: unique };
+}
+
+/** Tour IDs the Tour Operator asked in chat to link ("link this tour id with 4007", "3795, 3796 and 3797 linked together"). */
+function linkedGroups(tours: ReshuffleTour[]): number[][] {
+  const bySuffix = new Map<string, number>();
+  for (const t of tours) bySuffix.set(tourLabel(t.ref).split('/').pop() || '', t.id);
+  const parent = new Map<number, number>(tours.map(t => [t.id, t.id]));
+  const find = (x: number): number => (parent.get(x) === x ? x : find(parent.get(x)!));
+  for (const t of tours) {
+    const year = tourLabel(t.ref).split('/')[0];
+    for (const m of t.messages) {
+      if (!/\blink(ed|ing)?\b|together|same schedule/i.test(m.text)) continue;
+      for (const n of m.text.match(/\b\d{3,6}\b/g) ?? []) {
+        if (n === year) continue;
+        const other = bySuffix.get(n);
+        if (other !== undefined && other !== t.id) parent.set(find(other), find(t.id));
+      }
+    }
+  }
+  const groups = new Map<number, number[]>();
+  for (const t of tours) groups.set(find(t.id), [...(groups.get(find(t.id)) ?? []), t.id]);
+  return [...groups.values()].filter(g => g.length > 1);
+}
+
+const LP_TIMEOUT_MS = 20_000;
+
+/**
+ * Plan the approved Tour IDs arriving in the window again. `snapshot` is a read of NKERP (server/reshuffle.ts).
+ * Runs in the browser in a second or two.
+ */
+export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSettings): ReshuffleReport {
+  const t0 = Date.now();
+  const settings = input;
+  const limits = settings.limits;
+  const words = officeWords(settings.hotelOffices);
+  const notes: string[] = [];
+  const cohort = snapshot.tours.filter(t => { const a = tripStart(t); return a >= settings.from && a <= settings.to; });
+  const inCohort = new Set(cohort.map(t => t.id));
+  const faizTours = cohort.filter(t => t.paxFaiz > 0 && daysBetween(tripStart(t), tripEnd(t)) >= 1)
+    .sort((a, b) => tripStart(a).localeCompare(tripStart(b)) || a.ref.localeCompare(b.ref));
+  const hotelOnly = cohort.filter(t => t.paxFaiz <= 0).sort((a, b) => tripStart(a).localeCompare(tripStart(b)) || a.ref.localeCompare(b.ref));
+  for (const t of cohort) if (t.paxFaiz > 0 && !faizTours.includes(t)) {
+    notes.push(`${tourLabel(t.ref)}: NKERP's arrival and departure give no night, so it was left as approved.`);
+  }
+
+  // NKERP's count now, and the approved load of every other tour (it stays as approved).
+  const now = new Map<string, number>();
+  const others = new Map<string, number>();
+  for (const cell of snapshot.dashboard) {
+    const k = key(cell.city, cell.date);
+    now.set(k, cell.approved);
+    others.set(k, cell.approved - cell.occupants.filter(o => inCohort.has(o.id)).reduce((s, o) => s + o.faiz, 0));
+  }
+
+  // Every way each group may be placed.
+  const options: Option[] = [];
+  const rules = new Map<number, StayRule>();
+  const allowed = new Map<number, boolean>();
+  faizTours.forEach((t, i) => {
+    const { rule, choices } = stayChoices(t, settings.keepApproved);
+    rules.set(t.id, rule);
+    const may = officeAllowed(t, words);
+    allowed.set(t.id, may);
+    const seen = new Set<string>();
+    for (const segments of choices) {
+      const cities = [...new Set(segments.map(s => s.city))];
+      const hotelSets: City[][] = [[]];
+      if (may) {
+        if (cities.length === 1) hotelSets.push(cities);
+        else {
+          hotelSets.push(['KARBALA'], ['NAJAF']);
+          if (settings.allowBothHotel) hotelSets.push(['KARBALA', 'NAJAF']);
+        }
+      }
+      for (const hotel of hotelSets) {
+        const sig = JSON.stringify([segments, hotel]);
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        const fills = presence(segments).filter(p => !hotel.includes(p.city)).map(p => key(p.city, p.date));
+        const faizNights = segments.filter(s => !hotel.includes(s.city)).reduce((n, s) => n + daysBetween(s.start, s.end), 0) * t.paxFaiz;
+        options.push({ tour: i, segments, hotel, fills, changed: !sameSegments(segments, cleanSegments(t.approved)), faizNights });
+      }
+    }
+  });
+
+  // The integer programme: one option per group, each city-day within its limit, linked groups together.
+  const constraints: Record<string, { max?: number; min?: number; equal?: number }> = {};
+  const variables: Record<string, Record<string, number>> = {};
+  const binaries: Record<string, 1> = {};
+  faizTours.forEach((_, i) => { constraints[`one${i}`] = { equal: 1 }; });
+  const rows = new Set(options.flatMap(o => o.fills));
+  for (const k of rows) {
+    const [city] = k.split('|') as [City];
+    constraints[`cap|${k}`] = { max: limits[city] - (others.get(k) ?? 0) };
+  }
+  const index = new Map(faizTours.map((t, i) => [t.id, i]));
+  const links = linkedGroups(faizTours);
+  links.forEach((group, g) => {
+    for (let m = 1; m < group.length; m++) {
+      const a = index.get(group[0])!, b = index.get(group[m])!;
+      for (const city of CITIES) constraints[`link${g}_${m}_${city}`] = { equal: 0 };
+      const ta = faizTours[a], tb = faizTours[b];
+      if (tripStart(ta) === tripStart(tb) && tripEnd(ta) === tripEnd(tb)) constraints[`link${g}_${m}_first`] = { equal: 0 };
+    }
+  });
+  options.forEach((o, j) => {
+    const v: Record<string, number> = { [`one${o.tour}`]: 1, moved: o.hotel.length ? 1 : 0, changed: o.changed ? 1 : 0, nights: o.faizNights };
+    const pax = faizTours[o.tour].paxFaiz;
+    for (const k of o.fills) v[`cap|${k}`] = (v[`cap|${k}`] ?? 0) + pax;
+    links.forEach((group, g) => {
+      for (let m = 1; m < group.length; m++) {
+        const sign = faizTours[o.tour].id === group[0] ? 1 : faizTours[o.tour].id === group[m] ? -1 : 0;
+        if (!sign) continue;
+        for (const city of CITIES) if (o.hotel.includes(city)) v[`link${g}_${m}_${city}`] = sign;
+        if (`link${g}_${m}_first` in constraints && o.segments[0]?.city === 'KARBALA') v[`link${g}_${m}_first`] = sign;
+      }
+    });
+    variables[`x${j}`] = v;
+    binaries[`x${j}`] = 1;
+  });
+  for (const k of ['moved', 'changed', 'nights']) for (const v of Object.values(variables)) v[`${k}_bound`] = v[k];
+
+  let timedOut = false;
+  const solve = (optimize: 'moved' | 'changed' | 'nights', opType: 'min' | 'max') => {
+    const start = Date.now();
+    const r = solver.Solve({ optimize, opType, constraints, variables, binaries, options: { timeout: LP_TIMEOUT_MS } } as never) as
+      { feasible: boolean; result: number; [x: string]: unknown };
+    if (Date.now() - start >= LP_TIMEOUT_MS - 50) timedOut = true;
+    return r;
+  };
+  let chosen: Option[] | null = null;
+  if (options.length) {
+    const moved = solve('moved', 'min');
+    if (moved.feasible) {
+      constraints.moved_bound = { max: Math.round(moved.result) + 0.5 };
+      const changed = solve('changed', 'min');
+      if (changed.feasible) constraints.changed_bound = { max: Math.round(changed.result) + 0.5 };
+      const final = solve('nights', 'max');
+      const best = final.feasible ? final : changed.feasible ? changed : moved;
+      const picks = options.filter((_, j) => Number(best[`x${j}`] ?? 0) > 0.5);
+      if (picks.length === faizTours.length && new Set(picks.map(p => p.tour)).size === faizTours.length) chosen = picks;
+    }
+  }
+  const infeasible = faizTours.length > 0 && !chosen;
+  if (infeasible) notes.push('No plan fits these limits, even with every allowed group in a hotel. Allow more offices, allow hotels for both trips, or raise the limits.');
+  if (timedOut) notes.push('The solver stopped at its time limit: this plan fits the limits but may not be the smallest change possible.');
+
+  const linkedNames = new Map<number, string[]>();
+  for (const g of links) for (const id of g) linkedNames.set(id, g.filter(x => x !== id).map(x => tourLabel(faizTours[index.get(x)!].ref)));
+  const planned: PlannedTour[] = faizTours.map((t, i) => {
+    const o = chosen?.find(c => c.tour === i);
+    const segments = o ? o.segments : cleanSegments(t.approved);
+    const hotel = o ? o.hotel : [];
+    const faizNights = o ? o.faizNights : segments.reduce((n, s) => n + daysBetween(s.start, s.end), 0) * t.paxFaiz;
+    return { tour: t, rule: rules.get(t.id)!, segments, hotel, changed: o ? o.changed : false, faizNights,
+      hotelAllowed: allowed.get(t.id) ?? false, linked: linkedNames.get(t.id) ?? [] };
+  });
+
+  // Daily counts: now (NKERP) and after (others + this plan).
+  const after = new Map(others);
+  for (const p of planned) {
+    for (const d of presence(p.segments)) if (!p.hotel.includes(d.city)) after.set(key(d.city, d.date), (after.get(key(d.city, d.date)) ?? 0) + p.tour.paxFaiz);
+  }
+  const lastDay = planned.reduce((m, p) => (tripEnd(p.tour) > m ? tripEnd(p.tour) : m), settings.to);
+  const days: DayRow[] = [];
+  for (let d = settings.from; d <= lastDay; d = addDays(d, 1)) {
+    for (const city of ['NAJAF', 'KARBALA'] as City[]) {
+      const k = key(city, d);
+      days.push({ date: d, city, limit: limits[city], now: now.get(k) ?? 0, after: after.get(k) ?? 0, others: others.get(k) ?? 0 });
+    }
+  }
+  const missing = days.filter(r => !snapshot.dashboard.some(c => c.city === r.city && c.date === r.date));
+  if (missing.length) notes.push(`NKERP's dashboard was not read for ${fmtDay(missing[0].date)}${missing.length > 2 ? ' and later days' : ''}: refresh from NKERP to cover the whole window.`);
+  const peak = (field: 'now' | 'after') => Object.fromEntries(CITIES.map(c => [c, days.filter(r => r.city === c).reduce((m, r) => Math.max(m, r[field]), 0)])) as Record<City, number>;
+
+  const hotelMoves = planned.filter(p => p.hotel.length).sort((a, b) => b.tour.paxFaiz - a.tour.paxFaiz || a.tour.ref.localeCompare(b.tour.ref));
+  const swaps = planned.filter(p => !p.hotel.length && p.changed);
+  const unchanged = planned.filter(p => !p.hotel.length && !p.changed);
+  const matchedOffices = [...new Set(faizTours.filter(t => officeAllowed(t, words)).map(officeName))].sort();
+  if (words.length && !matchedOffices.length) notes.push(`No group arriving in the window is from an office matching "${settings.hotelOffices}".`);
+  return {
+    settings, collectedAt: snapshot.collectedAt, planned, hotelOnly, hotelMoves, swaps, unchanged, days,
+    peaks: { now: peak('now'), after: peak('after') },
+    overNow: days.filter(r => r.now > r.limit).length,
+    overAfter: days.filter(r => r.after > r.limit).length,
+    faizNights: {
+      requested: planned.reduce((n, p) => n + p.tour.paxFaiz * daysBetween(tripStart(p.tour), tripEnd(p.tour)), 0),
+      kept: planned.reduce((n, p) => n + p.faizNights, 0),
+    },
+    infeasible, timedOut, matchedOffices, notes, ms: Date.now() - t0,
+  };
+}
+
+/** "Karbala 20 Dec–25 Dec → Najaf 25 Dec–29 Dec" */
+export const staysText = (segments: Segment[]) =>
+  segments.length ? segments.map(s => `${CITY_NAME[s.city]} ${fmtDay(s.start)}–${fmtDay(s.end)}`).join(' → ') : '—';
+/** "20 Dec – 25 Dec" for one city, or "—" when the group does not visit it. */
+export const cityDates = (segments: Segment[], city: City) => {
+  const s = segments.find(x => x.city === city);
+  return s ? `${fmtDay(s.start)} – ${fmtDay(s.end)}` : '—';
+};
+export const cityStay = (p: Pick<PlannedTour, 'segments' | 'hotel'>, city: City): 'Faiz' | 'Hotel' | '—' =>
+  !p.segments.some(s => s.city === city) ? '—' : p.hotel.includes(city) ? 'Hotel' : 'Faiz';
+
+const joinWords = (xs: string[]) => xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+const titleCase = (w: string) => (w.length <= 3 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1));
+/** "4 groups go to hotel (131 pax), from Karachi and Mumbai. 5 groups swap city order. Everyone else (72 groups): no change." */
+export function summaryLine(r: ReshuffleReport): string {
+  if (!r.planned.length) return 'No approved Tour ID with Faiz pax arrives in this window.';
+  if (r.infeasible) return 'No plan fits these limits with the offices allowed to go to a hotel.';
+  const words = officeWords(r.settings.hotelOffices);
+  const from = words.filter(w => r.hotelMoves.some(p => officeAllowed(p.tour, [w]))).map(titleCase);
+  const pax = r.hotelMoves.reduce((n, p) => n + p.tour.paxFaiz, 0);
+  const g = (n: number) => `${n} group${n === 1 ? '' : 's'}`;
+  const parts = [
+    r.hotelMoves.length ? `${g(r.hotelMoves.length)} go${r.hotelMoves.length === 1 ? 'es' : ''} to hotel (${pax} pax)${from.length ? `, from ${joinWords(from)}` : ''}.` : 'No group needs a hotel.',
+    !r.swaps.length ? '' : r.swaps.every(p => changeKind(p) === 'order')
+      ? `${g(r.swaps.length)} swap${r.swaps.length === 1 ? 's' : ''} city order (still in Faiz).`
+      : `${g(r.swaps.length)} ${r.swaps.length === 1 ? 'changes its' : 'change their'} city order or dates (still in Faiz).`,
+    `Everyone else (${g(r.unchanged.length)}): no change.`,
+  ];
+  return parts.filter(Boolean).join(' ');
+}

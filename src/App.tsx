@@ -4,7 +4,7 @@
  */
 
 import type { ReceptionSlipTab } from './components/ReceptionDailySlipModal';
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { 
   Building2, 
   BedDouble, 
@@ -86,6 +86,8 @@ import { availabilityWarnings, checkManualRoomRules, normalizeRules, type Planne
 import { loadAccommodation, saveChanges, fetchBackendStatus, pullNkerp, recordOverrides, resetBackendRooms, saveBackendSettings, type OverrideRecord, type PullStatus } from './services/api';
 import { OverridePrompt, OverrideLogPanel, type OverrideMove } from './components/OverridePrompt';
 import { exportRoomAllocation } from './services/excelService';
+/** The Reshuffle tab carries its own optimiser: it loads only when the tab is opened. */
+const ReshuffleView = lazy(() => import('./components/ReshuffleView').then(m => ({ default: m.ReshuffleView })));
 
 export default function App() {
   // Navigation tabs: dashboard | reservations | upgrades | rooms
@@ -1240,6 +1242,12 @@ export default function App() {
         {visibleTab === 'planner' && !isReceptionist && <OverrideLogPanel refreshKey={overrideLogVersion} />}
 
         {visibleTab === 'approvals' && <ApprovalsView />}
+
+        {visibleTab === 'reshuffle' && (
+          <Suspense fallback={<div className="rounded-2xl border border-stone-200 bg-white shadow-xs p-8 text-center text-sm text-stone-600">Loading the reshuffle…</div>}>
+            <ReshuffleView />
+          </Suspense>
+        )}
 
         {visibleTab === 'upgrades' && (<>
           <CategoryUpgradeView

@@ -14,6 +14,7 @@ import { applicantChoice, ApprovalError, approvalClient, approvedList, approvedO
   settings as approvalSettings, snapshot as approvalSnapshot } from './nkerp-approvals.js';
 import { normalizeApprovalSettings } from '../src/services/approvalPlanner.js';
 import { recordSlip, SlipError, slips } from './slips.js';
+import { refreshReshuffle, ReshuffleError, reshuffleRunning, reshuffleSettings, reshuffleSnapshot, saveReshuffleSettings } from './reshuffle.js';
 import { OverrideError, overrides, recordOverrides } from './allocation-overrides.js';
 import { createHash } from 'node:crypto';
 import { EMPTY_DRAFTS, normalizeRoomDraftSettings, type RoomDrafts, updateDrafts } from '../src/services/roomDrafts.js';
@@ -111,6 +112,7 @@ export function accommodationApi(onChange: () => void = () => {}) {
   const approvals = createApprovalRefresh();
   const approvalState = () => ({ snapshot: approvalSnapshot(), records: approvalRecords(), settings: approvalSettings(),
     refresh: { ...approvals.status }, approved: { ...approvedList(), open: approvedOpen() } });
+  const reshuffleState = () => ({ snapshot: reshuffleSnapshot(), settings: reshuffleSettings(), running: reshuffleRunning() });
   const deps: HandlerDeps = {
     credentials: credentialStatus,
     readHistory: localHistory.read,
@@ -158,6 +160,7 @@ export function accommodationApi(onChange: () => void = () => {}) {
       if (photo) return photoResponse(photo[1]);
       if (route === '/api/settings') return json(read('settings',{}));
       if (route === '/api/approvals') return json(approvalState());
+      if (route === '/api/reshuffle') return json(reshuffleState());
       if (route === '/api/slips') return json(slips());
       if (route === '/api/allocation-overrides') return json(overrides());
       if (route === '/api/room-drafts') return json(roomDrafts());
@@ -277,6 +280,24 @@ export function accommodationApi(onChange: () => void = () => {}) {
           if (err instanceof ApprovalError) return json({error:err.message}, err.status);
           if (err instanceof MissingCredentials) return json({error:err.message}, 503);
           return json({error: err instanceof Error ? err.message : 'NKERP approval request failed.'}, 502);
+        }
+        return json({error:'API route unavailable.'},404);
+      }
+      if (route.startsWith('/api/reshuffle/')) {
+        const action = route.slice('/api/reshuffle/'.length);
+        const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+        try {
+          // Read only: NKERP's Approved list, chats and dashboard. Nothing is written to NKERP.
+          if (action === 'refresh') {
+            if (body.settings) saveReshuffleSettings(body.settings);
+            await refreshReshuffle(() => approvalClient(false, AbortSignal.timeout(170_000)), body.settings as { from?: unknown; to?: unknown } ?? {});
+            return json(reshuffleState());
+          }
+          if (action === 'settings') { saveReshuffleSettings(body.settings ?? body); return json(reshuffleState()); }
+        } catch (err) {
+          if (err instanceof ReshuffleError) return json({error:err.message}, err.status);
+          if (err instanceof MissingCredentials) return json({error:err.message}, 503);
+          return json({error: err instanceof Error ? `NKERP could not be read: ${err.message}` : 'NKERP could not be read.'}, 502);
         }
         return json({error:'API route unavailable.'},404);
       }
