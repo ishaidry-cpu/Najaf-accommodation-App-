@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 import type { DayCell, Segment } from '../approvalPlanner';
 import {
   changeKind, normalizeReshuffleSettings, officeAllowed, planReshuffle, presence, type ReshuffleSettings, type ReshuffleSnapshot,
-  type ReshuffleTour, summaryLine,
+  type ReshuffleTour, sizeText, summaryLine,
 } from '../reshuffle';
 import { reshuffleWorkbook } from '../reshuffleExport';
 
@@ -158,6 +158,41 @@ test('the Excel workbook has the plan (changes first) and the daily counts', () 
   const daily = XLSX.utils.sheet_to_json<(string | number)[]>(book.Sheets.Daily, { header: 1 });
   assert.deepEqual(daily[3], ['Date', 'Najaf now', 'Najaf after (limit 10)', 'Karbala now', 'Karbala after (limit 10)', 'Over the limit now']);
   assert.equal(daily.length, 4 + 5);
+});
+
+test('only groups of the chosen size go to a hotel', () => {
+  const a = tour({ office: 'Faiz E Husainy Karachi', pax: 8 });
+  const b = tour({ office: 'Faiz E Husainy Kenya', pax: 6 });
+  const c = tour({ office: 'Fayz E Husayni Trust Mumbai', pax: 5 });
+  const big = planReshuffle(snapshotOf([a, b, c]), settings({ hotelPaxMin: 8 }));
+  assert.deepEqual(big.hotelMoves.map(p => p.tour.id), [a.id]);
+  assert.deepEqual(big.planned.filter(p => p.hotelAllowed).map(p => p.tour.id), [a.id]);
+  assert.ok(fits(big));
+
+  const small = planReshuffle(snapshotOf([a, b, c]), settings({ hotelPaxMax: 5 }));
+  assert.deepEqual(small.hotelMoves.map(p => p.tour.id), [c.id]);
+  assert.ok(fits(small));
+
+  const exact = planReshuffle(snapshotOf([a, b, c]), settings({ hotelPaxMin: 8, hotelPaxMax: 8 }));
+  assert.deepEqual(exact.hotelMoves.map(p => p.tour.id), [a.id]);
+
+  // No allowed group of that size: nobody goes, the plan says why and stays over the limit.
+  const none = planReshuffle(snapshotOf([a, b, c]), settings({ hotelPaxMin: 20 }));
+  assert.equal(none.hotelMoves.length, 0);
+  assert.ok(none.overAfter > 0);
+  assert.ok(none.notes.some(n => /has 20 Faiz pax or more/.test(n)));
+});
+
+test('group size reads plainly and is kept within bounds', () => {
+  assert.equal(sizeText({ hotelPaxMin: 0, hotelPaxMax: 0 }), 'any size');
+  assert.equal(sizeText({ hotelPaxMin: 20, hotelPaxMax: 0 }), '20 Faiz pax or more');
+  assert.equal(sizeText({ hotelPaxMin: 0, hotelPaxMax: 15 }), 'up to 15 Faiz pax');
+  assert.equal(sizeText({ hotelPaxMin: 10, hotelPaxMax: 30 }), '10–30 Faiz pax');
+  assert.equal(sizeText({ hotelPaxMin: 12, hotelPaxMax: 12 }), 'exactly 12 Faiz pax');
+  const swapped = normalizeReshuffleSettings({ hotelPaxMin: 30, hotelPaxMax: 10 }, '2026-11-25');
+  assert.deepEqual([swapped.hotelPaxMin, swapped.hotelPaxMax], [10, 30]);
+  const junk = normalizeReshuffleSettings({ hotelPaxMin: -4, hotelPaxMax: 'x' }, '2026-11-25');
+  assert.deepEqual([junk.hotelPaxMin, junk.hotelPaxMax], [0, 0]);
 });
 
 test('settings are kept within sensible bounds', () => {

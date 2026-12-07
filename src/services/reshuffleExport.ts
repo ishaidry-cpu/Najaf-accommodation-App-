@@ -4,7 +4,7 @@
  */
 import * as XLSX from 'xlsx';
 import { CITY_NAME, fmtDay } from './approvalPlanner';
-import { CHANGE_LABEL, changeKind, cityDates, cityStay, officeName, type ReshuffleReport, staysText, summaryLine, tourLabel } from './reshuffle';
+import { CHANGE_LABEL, changeKind, cityDates, cityStay, officeName, type ReshuffleReport, sizeText, staysText, summaryLine, tourLabel } from './reshuffle';
 
 const stamp = (iso: string | null) => {
   if (!iso) return 'not yet';
@@ -20,7 +20,7 @@ export function reshuffleWorkbook(r: ReshuffleReport, generatedAt = new Date()):
     [`Reshuffle of approved tours arriving ${window}  (Najaf ${nLimit} / Karbala ${kLimit})`],
     [summaryLine(r)],
     [`Highest day now: Najaf ${r.peaks.now.NAJAF}, Karbala ${r.peaks.now.KARBALA}. After: Najaf ${r.peaks.after.NAJAF}, Karbala ${r.peaks.after.KARBALA}.`],
-    [`Offices that may go to hotel: ${r.settings.hotelOffices.trim() || 'any office'} · Hotel for both trips: ${r.settings.allowBothHotel ? 'allowed' : 'not allowed'} · NKERP read ${stamp(r.collectedAt)} · Generated ${stamp(generatedAt.toISOString())}`],
+    [`Offices that may go to hotel: ${r.settings.hotelOffices.trim() || 'any office'} · Group size: ${sizeText(r.settings)} · Hotel for both trips: ${r.settings.allowBothHotel ? 'allowed' : 'not allowed'} · NKERP read ${stamp(r.collectedAt)} · Generated ${stamp(generatedAt.toISOString())}`],
     ...r.notes.map(n => [n]),
     [],
   ];

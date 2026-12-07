@@ -4,7 +4,8 @@ import { btn, card, chip, field, fieldLabel, PageHeader, panel } from './ui';
 import { type City, fmtDay, todayBaghdad } from '../services/approvalPlanner';
 import {
   CHANGE_LABEL, changeKind, cityDates, cityStay, defaultReshuffleSettings, normalizeReshuffleSettings, officeAllowed, officeName, officeWords,
-  type PlannedTour, planReshuffle, type ReshuffleReport, type ReshuffleSettings, type ReshuffleSnapshot, staysText, summaryLine, tourLabel,
+  type PlannedTour, planReshuffle, type ReshuffleReport, type ReshuffleSettings, type ReshuffleSnapshot, sizeAllowed, sizeText, staysText, summaryLine,
+  tourLabel, tripStart,
 } from '../services/reshuffle';
 import { loadReshuffle, refreshReshuffle, saveReshuffleSettings } from '../services/reshuffleApi';
 import { downloadReshuffleExcel } from '../services/reshuffleExport';
@@ -185,6 +186,15 @@ export const ReshuffleView: React.FC = () => {
     const words = officeWords(settings.hotelOffices);
     return [...new Set(snapshot.tours.filter(t => t.paxFaiz > 0 && officeAllowed(t, words)).map(officeName))].sort();
   }, [snapshot, settings.hotelOffices]);
+  /** Faiz groups arriving in the window from the allowed offices, and how many of them are the chosen size. */
+  const sizeMatch = useMemo(() => {
+    if (!snapshot) return null;
+    const words = officeWords(settings.hotelOffices);
+    const fromOffices = snapshot.tours.filter(t => t.paxFaiz > 0 && officeAllowed(t, words) && tripStart(t) >= settings.from && tripStart(t) <= settings.to);
+    const sized = fromOffices.filter(t => sizeAllowed(t, settings));
+    return { offices: fromOffices.length, sized: sized.length, pax: sized.reduce((n, t) => n + t.paxFaiz, 0) };
+  }, [snapshot, settings]);
+  const setPax = (k: 'hotelPaxMin' | 'hotelPaxMax', v: string) => set(k, Math.max(0, Math.round(Number(v)) || 0));
 
   const r = report;
   const span = r ? `${fmtDay(r.settings.from)}–${fmtDay(r.settings.to)}` : '';
@@ -245,7 +255,26 @@ export const ReshuffleView: React.FC = () => {
                 : <span className="text-amber-800">No approved group in the last read matches these words.</span>}</p>
             )}
           </div>
-          <div className="sm:col-span-2 space-y-3">
+          <div className="sm:col-span-2">
+            <span id="reshuffle-size" className={fieldLabel}>Size of the groups to take out (Faiz pax)</span>
+            <div role="group" aria-labelledby="reshuffle-size" className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-sm text-stone-700">From
+                <input type="number" min={0} max={5000} inputMode="numeric" className={`${field} !w-24 tabular-nums`} placeholder="Any"
+                  aria-label="Smallest group, Faiz pax" value={draft.hotelPaxMin || ''} onChange={e => setPax('hotelPaxMin', e.target.value)} /></label>
+              <label className="flex items-center gap-2 text-sm text-stone-700">to
+                <input type="number" min={0} max={5000} inputMode="numeric" className={`${field} !w-24 tabular-nums`} placeholder="Any"
+                  aria-label="Largest group, Faiz pax" value={draft.hotelPaxMax || ''} onChange={e => setPax('hotelPaxMax', e.target.value)} /></label>
+              <span className="text-sm text-stone-700">pax</span>
+            </div>
+            <p className="mt-1.5 text-[13px] text-stone-600">Only groups of this size can go to a hotel. Leave both blank for any size; the same number in both picks groups of exactly that size.</p>
+            {snapshot?.collectedAt && sizeMatch && (settings.hotelPaxMin > 0 || settings.hotelPaxMax > 0) && (
+              <p className={`mt-1.5 text-[13px] tabular-nums ${sizeMatch.sized ? 'text-stone-600' : 'text-amber-800'}`}>
+                {sizeMatch.sized
+                  ? <>{sizeMatch.sized} of {sizeMatch.offices} group{sizeMatch.offices === 1 ? '' : 's'} from these offices arriving in these dates {sizeMatch.sized === 1 ? 'has' : 'have'} {sizeText(settings)} ({sizeMatch.pax} Faiz pax in all).</>
+                  : <>None of the {sizeMatch.offices} group{sizeMatch.offices === 1 ? '' : 's'} from these offices arriving in these dates has {sizeText(settings)}.</>}</p>
+            )}
+          </div>
+          <div className="sm:col-span-2 lg:col-span-4 grid gap-3 lg:grid-cols-2">
             <label className="flex items-start gap-2.5 text-sm text-stone-800 cursor-pointer">
               <input type="checkbox" className="mt-0.5 w-4 h-4 accent-brand-700" checked={draft.allowBothHotel} onChange={e => set('allowBothHotel', e.target.checked)} />
               <span>A group may stay in a hotel for both trips<span className="block text-[13px] text-stone-600">Off: a group goes to a hotel for one city at most.</span></span>
@@ -281,6 +310,7 @@ export const ReshuffleView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="reshuffle-report" className="text-lg font-semibold text-stone-950 tabular-nums">Reshuffle: approved tours arriving {span}</h2>
               <span className={chip('neutral')}>Najaf {r.settings.limits.NAJAF} · Karbala {r.settings.limits.KARBALA}</span>
+              {(r.settings.hotelPaxMin > 0 || r.settings.hotelPaxMax > 0) && <span className={chip('neutral')}>Hotel groups: {sizeText(r.settings)}</span>}
               {stale && <span className={chip('wait')}>Settings changed: generate again</span>}
             </div>
             <p className="mt-2 text-[15px] text-stone-800 max-w-[80ch]">{summaryLine(r)}</p>

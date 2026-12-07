@@ -62,6 +62,12 @@ export interface ReshuffleSettings {
   limits: Record<City, number>;
   /** Offices whose groups may go to a hotel: words matched in the office, Tour Operator or partner office name. Blank: any office. */
   hotelOffices: string;
+  /**
+   * Size of the groups that may go to a hotel, in Faiz pax (inclusive). 0 means no bound: `hotelPaxMin` 0 takes
+   * any small group, `hotelPaxMax` 0 any large one. The same number in both picks groups of exactly that size.
+   */
+  hotelPaxMin: number;
+  hotelPaxMax: number;
   /** A group may stay in a hotel for both trips (otherwise one trip at most). */
   allowBothHotel: boolean;
   /** A group may keep exactly the city stays approved now. */
@@ -70,7 +76,7 @@ export interface ReshuffleSettings {
 
 export const defaultReshuffleSettings = (today: string): ReshuffleSettings => ({
   from: today, to: addDays(today, 15), limits: { NAJAF: 290, KARBALA: 390 },
-  hotelOffices: 'Karachi, UAE, Mumbai', allowBothHotel: true, keepApproved: true,
+  hotelOffices: 'Karachi, UAE, Mumbai', hotelPaxMin: 0, hotelPaxMax: 0, allowBothHotel: true, keepApproved: true,
 });
 
 const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
@@ -85,10 +91,14 @@ export function normalizeReshuffleSettings(input: unknown, today: string): Reshu
   let to = isDay(x.to) ? x.to : d.to;
   if (to < from) to = from;
   if (daysBetween(from, to) > 120) to = addDays(from, 120);
+  let paxMin = limit(x.hotelPaxMin, d.hotelPaxMin);
+  let paxMax = limit(x.hotelPaxMax, d.hotelPaxMax);
+  if (paxMax > 0 && paxMax < paxMin) [paxMin, paxMax] = [paxMax, paxMin];
   return {
     from, to,
     limits: { NAJAF: limit(x.limits?.NAJAF, d.limits.NAJAF), KARBALA: limit(x.limits?.KARBALA, d.limits.KARBALA) },
     hotelOffices: typeof x.hotelOffices === 'string' ? x.hotelOffices.slice(0, 300) : d.hotelOffices,
+    hotelPaxMin: paxMin, hotelPaxMax: paxMax,
     allowBothHotel: typeof x.allowBothHotel === 'boolean' ? x.allowBothHotel : d.allowBothHotel,
     keepApproved: typeof x.keepApproved === 'boolean' ? x.keepApproved : d.keepApproved,
   };
@@ -131,6 +141,18 @@ function cleanSegments(segments: Segment[]) {
   return out.sort((a, b) => a.start.localeCompare(b.start));
 }
 
+/** The group's Faiz pax is within the chosen size for hotel moves. */
+export function sizeAllowed(t: Pick<ReshuffleTour, 'paxFaiz'>, s: Pick<ReshuffleSettings, 'hotelPaxMin' | 'hotelPaxMax'>) {
+  return t.paxFaiz >= (s.hotelPaxMin || 0) && (!s.hotelPaxMax || t.paxFaiz <= s.hotelPaxMax);
+}
+/** "any size", "20 Faiz pax or more", "up to 15 Faiz pax", "10–30 Faiz pax", "exactly 12 Faiz pax". */
+export function sizeText(s: Pick<ReshuffleSettings, 'hotelPaxMin' | 'hotelPaxMax'>) {
+  const lo = s.hotelPaxMin || 0, hi = s.hotelPaxMax || 0;
+  if (!lo && !hi) return 'any size';
+  if (lo && hi) return lo === hi ? `exactly ${lo} Faiz pax` : `${lo}–${hi} Faiz pax`;
+  return lo ? `${lo} Faiz pax or more` : `up to ${hi} Faiz pax`;
+}
+
 // ------------------------------------------------------------------------------------------------ model
 
 export type StayRule = 'chat-dates' | 'chat-order' | 'balanced' | 'uneven-approved' | 'one-city';
@@ -160,7 +182,7 @@ export interface PlannedTour {
   changed: boolean;
   /** Faiz pax × nights still in Faiz. */
   faizNights: number;
-  /** The office may go to a hotel under these settings. */
+  /** The group may go to a hotel under these settings (office and group size). */
   hotelAllowed: boolean;
   /** Tour IDs this one is linked to in chat (moved together). */
   linked: string[];
@@ -288,7 +310,7 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   faizTours.forEach((t, i) => {
     const { rule, choices } = stayChoices(t, settings.keepApproved);
     rules.set(t.id, rule);
-    const may = officeAllowed(t, words);
+    const may = officeAllowed(t, words) && sizeAllowed(t, settings);
     allowed.set(t.id, may);
     const seen = new Set<string>();
     for (const segments of choices) {
@@ -415,7 +437,7 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   if (inside.length) {
     const worst = inside.reduce((m, r) => (r.after - r.limit > m.after - m.limit ? r : m), inside[0]);
     notes.push(`${dayList(inside)}: still over the limit with every allowed group in a hotel (worst ${CITY_NAME[worst.city]} ${fmtDay(worst.date)}, ${worst.after}/${worst.limit}). ` +
-      'Allow more offices or hotels for both trips, or raise the limit.');
+      `Allow more offices, a wider group size${settings.hotelPaxMin || settings.hotelPaxMax ? ` (now ${sizeText(settings)})` : ''} or hotels for both trips, or raise the limit.`);
   }
   const missing = days.filter(r => !snapshot.dashboard.some(c => c.city === r.city && c.date === r.date));
   if (missing.length) notes.push(`NKERP's dashboard was not read for ${fmtDay(missing[0].date)}${missing.length > 2 ? ' and later days' : ''}: refresh from NKERP to cover the whole window.`);
@@ -426,6 +448,9 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   const unchanged = planned.filter(p => !p.hotel.length && !p.changed);
   const matchedOffices = [...new Set(faizTours.filter(t => officeAllowed(t, words)).map(officeName))].sort();
   if (words.length && !matchedOffices.length) notes.push(`No group arriving in the window is from an office matching "${settings.hotelOffices}".`);
+  else if ((settings.hotelPaxMin || settings.hotelPaxMax) && !faizTours.some(t => allowed.get(t.id))) {
+    notes.push(`No group arriving in the window from ${words.length ? 'these offices' : 'any office'} has ${sizeText(settings)}, so none can go to a hotel.`);
+  }
   return {
     settings, collectedAt: snapshot.collectedAt, planned, hotelOnly, hotelMoves, swaps, unchanged, days,
     peaks: { now: peak('now'), after: peak('after') },
