@@ -1,9 +1,7 @@
 import type { ReceptionSlipTab } from './ReceptionDailySlipModal';
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
-  Building2,
   CheckCircle2,
-  Calendar,
   AlertCircle,
   Printer,
   Upload,
@@ -33,12 +31,12 @@ import {
   getDistinctBuildings,
   getRoomBedCount,
 } from '../services/storage';
-import { extractCleanTime } from '../utils/turnoverTiming';
 import { RoomTimelineView } from './RoomTimelineView';
 import { SpecialGuestModal, SpecialGuestScope } from './SpecialGuestModal';
 import type { SwitchRoomTarget } from './SwitchRoomModal';
-import { BuildingBoard, formatDay, HATCH, ROOM_LOOK, RoomSwatch } from './BuildingBoard';
-import { TravelDetails, travelLegsOn } from './TravelDetails';
+import { BuildingBoard, type BoardFilter, formatDay, HATCH } from './BuildingBoard';
+import { TravelDetails } from './TravelDetails';
+import { RoomDepartures, formatStay, formatTime, shortTour, sortByDeparture } from './RoomDepartures';
 import {
   CountUp,
   PageHeader,
@@ -60,81 +58,11 @@ import {
   modalFooter,
 } from './ui';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { familyGroups, groupOf } from '../utils/familyGroups';
 
 /* ------------------------------------------------------------------ */
 /* Display helpers. They only change how a value reads on screen.      */
 /* ------------------------------------------------------------------ */
-
-/** `23:59`, `11:00 AM` and the like read `11:59 PM`; anything unrecognised is shown as it is. */
-const formatTime = (value?: string | null): string => {
-  const raw = String(value ?? '').trim();
-  if (!raw) return '';
-  return extractCleanTime(raw, undefined, undefined, raw).replace(/^0(?=\d:)/, '');
-};
-
-/** A day and, when there is one, its time: `28 Nov, 11:00 AM`. */
-const formatStay = (date?: string | null, time?: string | null): string => {
-  const day = formatDay(date);
-  const t = formatTime(time);
-  return t ? `${day}, ${t}` : day;
-};
-
-/** Tour IDs all start `NKERP/TOUR/`; tight lists show the part that differs (the full ID stays in the tooltip). */
-const shortTour = (id?: string | null): string => String(id ?? '').trim().replace(/^NKERP\/TOUR\//i, '');
-
-/** Occupants by departure, earliest first, then by family, so a room's departures read in order. */
-const sortByDeparture = (list: Reservation[]): Reservation[] =>
-  [...list].sort(
-    (a, b) =>
-      (a.departureDate || '').slice(0, 10).localeCompare((b.departureDate || '').slice(0, 10)) ||
-      String(a.family || '').localeCompare(String(b.family || ''), undefined, { numeric: true }) ||
-      a.applicantName.localeCompare(b.applicantName)
-  );
-
-/**
- * A room's departures at a glance: one line per departure date, time and tour, with how many zaereen leave
- * and the travel NKERP holds for it. The same details the Zaereen list shows, gathered room by room.
- */
-const RoomDepartures: React.FC<{ occupants: Reservation[]; selectedDate: string; isToday: boolean }> = ({ occupants, selectedDate, isToday }) => {
-  const groups = new Map<string, { date: string; time: string; tour: string; people: Reservation[] }>();
-  sortByDeparture(occupants).forEach((o) => {
-    const date = (o.departureDate || '').slice(0, 10);
-    const time = o.departureTime || SUBVENUE_DEPARTURE_TIME;
-    const tour = (o.tourRefNo || o.tourId || '').trim();
-    const key = `${date}|${formatTime(time)}|${tour.toLowerCase()}`;
-    if (!groups.has(key)) groups.set(key, { date, time, tour, people: [] });
-    groups.get(key)!.people.push(o);
-  });
-  const list = Array.from(groups.values());
-  if (list.length === 0) return null;
-  return (
-    <div className={`${panel} mt-2 px-3.5 py-3`}>
-      <h5 className="text-[13px] font-medium text-stone-700">Departures from this room</h5>
-      <ul className="mt-1.5 space-y-2">
-        {list.map((g) => {
-          const leavingNow = g.date === selectedDate;
-          // Everyone in a group shares the date, so the first zair with travel legs for that day speaks for it.
-          const withTravel = g.people.find((p) => travelLegsOn(p.departureTravel, p.departureDate).length > 0);
-          return (
-            <li key={`${g.date}|${g.time}|${g.tour}`} className="text-[13px] leading-snug">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-                <span className="font-semibold text-stone-950">{formatStay(g.date, g.time)}</span>
-                {leavingNow && <span className={chip('wait')}>Leaving {isToday ? 'today' : 'this day'}</span>}
-                <span className="text-stone-600">
-                  {g.people.length} {g.people.length === 1 ? 'zair' : 'zaereen'}
-                  {g.tour ? ` · Tour ${shortTour(g.tour)}` : ''}
-                </span>
-              </div>
-              {withTravel && (
-                <TravelDetails legs={withTravel.departureTravel} date={withTravel.departureDate} direction="departure" flush />
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-};
 
 /** A saved timestamp: `27 Nov, 3:15 PM`. */
 const formatWhen = (iso?: string): string => {
@@ -233,7 +161,8 @@ interface DashboardProps {
   onOpenAddTourGroup?: () => void;
   onDownloadTemplate: () => void;
   onAllotRoom: (reservationId: string, building: string, roomNumber: string) => void;
-  onBatchAllotFamily?: (tourRefNo: string, family: string, building: string, roomNumber: string) => void;
+  /** `memberIds` names the exact zaereen; zaereen with no family code are always allotted this way. */
+  onBatchAllotFamily?: (tourRefNo: string, family: string, building: string, roomNumber: string, forceConfirmed?: boolean, memberIds?: string[]) => void;
   onAddReservation?: (newReservation: Reservation) => boolean | void;
   onUpdateReservation?: (updatedReservation: Reservation) => void;
   onBatchUpdateReservations?: (updatedReservations: Reservation[]) => void;
@@ -283,10 +212,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenPdfModal,
   readOnly = false,
 }) => {
-  // Rooms View Mode: Compact Matrix by default on mobile phones, Timeline on desktop
-  const [roomsViewMode, setRoomsViewMode] = useState<'timeline' | 'buttons'>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768 ? 'buttons' : 'timeline'
-  );
   // Mobile Quick-Check search state
   const [mobileQuickSearch, setMobileQuickSearch] = useState<string>('');
   // Deleting record confirmation state
@@ -326,8 +251,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   // Hotel selector: 'ALL' | building name
   const [selectedHotel, setSelectedHotel] = useState<string>('ALL');
-  // Filter for room buttons: 'all' | 'available' (Green) | 'partial' (Orange) | 'full' (Red) | 'occupied' | 'blocked' (Grey) | 'vip' (v)
-  const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'partial' | 'full' | 'occupied' | 'blocked' | 'vip'>('all');
+  // Buildings board filter: 'all' | 'available' (green) | 'partial' (orange) | 'full' (red) | 'blocked' (hatched) | 'vip' (v)
+  const [statusFilter, setStatusFilter] = useState<BoardFilter>('all');
 
   // Selected room for popup/drawer inspector
   const [inspectedRoom, setInspectedRoom] = useState<Room | null>(null);
@@ -534,14 +459,30 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const familiesInTour = useMemo(() => {
     if (!currentTourId) return [];
     const tourRes = reservations.filter((r) => r.tourRefNo === currentTourId);
-    const famMap: { [fam: string]: Reservation[] } = {};
+    // Zaereen with a family code are grouped by it. Zaereen with none are not one family: each is listed on their
+    // own, or with their household when they share a HOF ID (or group ID), and allotted by their record IDs.
+    const groups = familyGroups(tourRes);
+    const famMap = new Map<string, { family: string; heading: string; noFamily: boolean; members: Reservation[] }>();
     tourRes.forEach((r) => {
-      const fam = (r.family || 'Unassigned').trim();
-      if (!famMap[fam]) famMap[fam] = [];
-      famMap[fam].push(r);
+      const fam = (r.family || '').trim();
+      let key: string;
+      let heading: string;
+      if (fam) {
+        key = `f:${fam}`;
+        heading = `Family ${fam}`;
+      } else {
+        const g = groupOf(groups, r);
+        const shared = g.basis === 'hof' || g.basis === 'group';
+        key = shared ? `n:${g.key}` : `n:r:${r.id}`;
+        heading = shared ? (g.basis === 'hof' ? `Household · HOF ${String(r.hofId || '').trim()}` : `Group ${String(r.groupId || '').trim()}`) : 'No family code';
+      }
+      if (!famMap.has(key)) famMap.set(key, { family: fam, heading, noFamily: !fam, members: [] });
+      famMap.get(key)!.members.push(r);
     });
 
-    return Object.entries(famMap).map(([fam, members]) => {
+    return Array.from(famMap.entries())
+      .sort((a, b) => Number(a[1].noFamily) - Number(b[1].noFamily))
+      .map(([key, { family: fam, heading, noFamily, members }]) => {
       const allottedCount = members.filter((m) => m.roomNumber && m.roomNumber.trim() !== '').length;
       const familyChanges = members.flatMap((m) =>
         (m.roomChangeHistory || []).map((ch) => ({
@@ -557,7 +498,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       ).join(', ');
 
       return {
+        key,
         family: fam,
+        heading,
+        noFamily,
         members,
         officeName: famOffices,
         totalCount: members.length,
@@ -667,7 +611,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   let partialOccupiedCount = 0;
   let fullOccupiedCount = 0;
   let blockedCount = 0;
-  let vipRoomsCount = 0;
 
   filteredRooms.forEach((r) => {
     const st = getMatrixState(r);
@@ -676,131 +619,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
     else if (st.status === 'partial') partialOccupiedCount++;
     else completelyAvailableCount++;
 
-    if (st.isVip) vipRoomsCount++;
   });
 
   const vacantCount = completelyAvailableCount;
   const occupiedCount = partialOccupiedCount + fullOccupiedCount;
-
-  // The room grid's quick filter: which states a room has to be in to be shown.
-  const matchesStatusFilter = (state: ReturnType<typeof getMatrixState>) => {
-    if (statusFilter === 'available' && state.status !== 'available') return false;
-    if (statusFilter === 'partial' && state.status !== 'partial') return false;
-    if (statusFilter === 'full' && state.status !== 'full') return false;
-    if (statusFilter === 'occupied' && state.status !== 'partial' && state.status !== 'full') return false;
-    if (statusFilter === 'blocked' && state.status !== 'blocked') return false;
-    if (statusFilter === 'vip' && !state.isVip) return false;
-    return true;
-  };
-
-  // One room in the grid. The look matches the "Buildings today" board:
-  // vacant = green, occupied with space = orange, full = red, blocked = hatched. A VIP tour adds a small gold "v".
-  const renderMatrixRoomButton = (room: Room) => {
-    const state = getMatrixState(room);
-    if (!matchesStatusFilter(state)) return null;
-
-    const look = ROOM_LOOK[state.status];
-
-    const statusLine =
-      state.status === 'blocked'
-        ? `Blocked (${room.blockedReason || 'Maintenance buffer'})`
-        : state.status === 'full'
-        ? 'Full, no space'
-        : state.status === 'partial'
-        ? `Occupied, ${state.remainingSlots} ${state.remainingSlots === 1 ? 'place' : 'places'} free`
-        : 'Vacant';
-
-    const tooltipLines = [
-      `${room.building} ${room.roomNumber}: ${statusLine}`,
-      `${state.currentOccupancy} of ${state.maxCapacity} places taken`,
-      `Beds: ${getRoomBedCount(room)} × ${room.bedType || 'Single Beds'} · Toilet: ${room.toiletType || 'Standard'}`,
-    ];
-
-    if (state.isVip) {
-      tooltipLines.push(`VIP Tour ID: ${state.vipTourIds.join(', ')}`);
-    }
-
-    if (state.occupants.length > 0) {
-      tooltipLines.push(
-        `Zaereen (${state.occupants.length}):\n` +
-          state.occupants
-            .map((o: Reservation) => `• ${o.applicantName} (Family ${o.family}, Tour ${o.tourRefNo || o.tourId || '—'})`)
-            .join('\n')
-      );
-    }
-
-    return (
-      <button
-        key={room.id}
-        type="button"
-        onClick={() => setInspectedRoom(room)}
-        title={tooltipLines.join('\n')}
-        aria-label={`${room.building} ${room.roomNumber}, ${statusLine}${state.isVip ? ', VIP tour' : ''}`}
-        style={state.status === 'blocked' ? HATCH : undefined}
-        className={`relative w-11 h-11 sm:h-9 rounded-md text-xs tabular-nums flex items-center justify-center cursor-pointer hover:outline-2 hover:outline-offset-1 hover:outline-brand-500/70 ${look} ${
-          inspectedRoom?.id === room.id ? 'outline-2 outline-offset-1 outline-stone-900' : ''
-        }`}
-      >
-        <span>{room.roomNumber}</span>
-        {state.status === 'blocked' && <Lock aria-hidden="true" className="w-2.5 h-2.5 text-stone-500 absolute bottom-0.5 right-0.5" />}
-        {state.isVip && (
-          <span
-            aria-hidden="true"
-            className="absolute -top-1 -right-1 min-w-3.5 h-3.5 px-0.5 rounded-full bg-gold-300 text-[11px] leading-[14px] font-semibold text-stone-950 text-center"
-          >
-            v
-          </span>
-        )}
-      </button>
-    );
-  };
-
-  // One building in the room grid: its name, its counts, and a row of rooms per floor.
-  const renderGridBuilding = (
-    name: string,
-    detail: string,
-    buildingRooms: Room[],
-    floorGroups: { label: string; rooms: Room[] }[]
-  ) => {
-    const counts = { available: 0, partial: 0, full: 0, blocked: 0 };
-    buildingRooms.forEach((r) => {
-      counts[getMatrixState(r).status] += 1;
-    });
-    const rows = floorGroups
-      .map((g) => ({ label: g.label, rooms: g.rooms.filter((r) => matchesStatusFilter(getMatrixState(r))) }))
-      .filter((g) => g.rooms.length > 0);
-
-    return (
-      <section key={name} aria-label={name} className="border-t border-stone-200 pt-4 first:border-t-0 first:pt-0">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h4 className="text-[15px] font-semibold text-stone-950">
-            {name}
-            <span className="ml-2 text-[13px] font-normal text-stone-500">{detail}</span>
-          </h4>
-          <p className="text-[13px] text-stone-600 tabular-nums">
-            <span className={counts.available > 0 ? 'font-semibold text-emerald-800' : ''}>{counts.available} vacant</span>
-            {' · '}
-            {counts.partial} with space
-            {' · '}
-            {counts.full} full
-            {counts.blocked > 0 && ` · ${counts.blocked} blocked`}
-          </p>
-        </div>
-        {rows.length > 0 ? (
-          <div className="mt-3 space-y-1.5">
-            {rows.map((g) => (
-              <div key={g.label} className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2">
-                <div className="sm:w-32 shrink-0 text-xs text-stone-500 tabular-nums">{g.label}</div>
-                <div className="flex flex-wrap gap-1.5 flex-1">{g.rooms.map(renderMatrixRoomButton)}</div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-2 text-[13px] text-stone-500">No rooms in {name} match this filter.</p>
-        )}
-      </section>
-    );
-  };
 
   // Overall counts
   const totalZaereen = reservations.length;
@@ -1160,8 +982,67 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </dl>
       </section>
 
-      {/* Buildings today: every room, floor by floor */}
-      <BuildingBoard rooms={rooms} getRoomState={getMatrixState} date={selectedDate} isToday={isToday} onSelectRoom={setInspectedRoom} />
+      {/* Buildings today: every room, floor by floor, for any date. Also the room grid: choose a room to see who is
+          in it, switch rooms or allot a waiting zair; the legend filters the rooms. */}
+      <BuildingBoard
+        rooms={filteredRooms}
+        getRoomState={getMatrixState}
+        date={selectedDate}
+        isToday={isToday}
+        onSelectRoom={setInspectedRoom}
+        selectedRoomId={inspectedRoom?.id}
+        filter={statusFilter}
+        onFilterChange={setStatusFilter}
+        controls={
+          <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:items-end lg:justify-between">
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <label htmlFor="overview-board-date" className={fieldLabel}>
+                  Date
+                </label>
+                <input
+                  id="overview-board-date"
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+                  className={`${fieldSm} ${touch} cursor-pointer`}
+                />
+              </div>
+              {!isToday && (
+                <button type="button" onClick={() => setSelectedDate(todayStr)} className={`${btnSm.ghost} ${touch} mb-0.5`}>
+                  Today
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleRefreshMatrix}
+                disabled={isRefreshingMatrix}
+                className={`${btnSm.secondary} ${touch} mb-0.5`}
+                title="Reload the room allotments and zaereen saved in the app. The chosen date stays as it is."
+              >
+                <RefreshCw className={`w-4 h-4 text-stone-500 ${isRefreshingMatrix ? 'animate-spin' : ''}`} />
+                {isRefreshingMatrix ? 'Refreshing…' : 'Refresh'}
+              </button>
+            </div>
+            {distinctBuildings.length > 1 && (
+              <div role="group" aria-label="Building" className={`${segTrack} self-start lg:self-auto`}>
+                <button type="button" aria-pressed={selectedHotel === 'ALL'} onClick={() => setSelectedHotel('ALL')} className={segBtn(selectedHotel === 'ALL')}>
+                  All <span className="tabular-nums opacity-70">{rooms.length}</span>
+                </button>
+                {distinctBuildings.map((bldg) => {
+                  const bldgCount = rooms.filter((r) => r.building.toLowerCase() === bldg.toLowerCase()).length;
+                  const on = selectedHotel.toLowerCase() === bldg.toLowerCase();
+                  return (
+                    <button key={bldg} type="button" aria-pressed={on} onClick={() => setSelectedHotel(bldg)} className={segBtn(on)}>
+                      {bldg} <span className="tabular-nums opacity-70">{bldgCount}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        }
+      />
 
       {/* ========================================================================= */}
       {/* TOURS AND FAMILIES: allot or switch rooms for a whole family at once       */}
@@ -1420,9 +1301,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
         {familiesInTour.length > 0 && showTour ? (
           <ul className="mt-1">
             {familiesInTour.map((famItem) => {
-              const currentBuilding = familyDrafts[famItem.family]?.building || famItem.commonBuilding || 'Saifee';
-              const currentRoom = familyDrafts[famItem.family]?.roomNumber !== undefined
-                ? familyDrafts[famItem.family]?.roomNumber
+              const currentBuilding = familyDrafts[famItem.key]?.building || famItem.commonBuilding || 'Saifee';
+              const currentRoom = familyDrafts[famItem.key]?.roomNumber !== undefined
+                ? familyDrafts[famItem.key]?.roomNumber
                 : famItem.commonRoom;
 
               // Get vacant rooms for this family's duration
@@ -1451,18 +1332,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 (r) => !vacantRoomNumbers.has(r.roomNumber) && r.roomNumber !== currentRoom
               );
 
-              const isExpanded = !!expandedFamilies[famItem.family];
+              const isExpanded = !!expandedFamilies[famItem.key];
               const famStarredCount = famItem.members.filter((m) => m.isSpecialGuest).length;
               const famHasSpecial = famStarredCount > 0;
               const firstMember = famItem.members[0];
 
               return (
-                <li key={famItem.family} className="border-t border-stone-200 py-4 first:border-t-0 last:pb-0">
+                <li key={famItem.key} className="border-t border-stone-200 py-4 first:border-t-0 last:pb-0">
                   <div className="grid grid-cols-1 @min-[62rem]:grid-cols-[minmax(0,1fr)_auto] gap-x-6 gap-y-3">
                     {/* Who they are */}
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                        <h4 className="text-[15px] font-semibold text-stone-950 tabular-nums">Family {famItem.family}</h4>
+                        <h4 className="text-[15px] font-semibold text-stone-950 tabular-nums">{famItem.heading}</h4>
                         <span className="text-[13px] text-stone-600 tabular-nums">
                           {famItem.totalCount} {famItem.totalCount === 1 ? 'member' : 'members'}
                         </span>
@@ -1479,7 +1360,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <span className={chip('wait')}>Needs a room</span>
                         )}
                         {famItem.hasRoomChange && (
-                          <ChangeHistory label="Room changed" title={`Room changes for Family ${famItem.family}`}>
+                          <ChangeHistory label="Room changed" title={`Room changes for ${famItem.heading}`}>
                             {famItem.familyChanges.length > 0 ? (
                               famItem.familyChanges.map((ch, cIdx) => (
                                 <div key={cIdx} className="py-2 first:pt-0 last:pb-0">
@@ -1564,13 +1445,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       ) : (
                       <div className="flex flex-wrap items-center gap-2">
                         <select
-                          aria-label={`Building for Family ${famItem.family}`}
+                          aria-label={`Building for ${famItem.heading}`}
                           value={currentBuilding}
                           onChange={(e) => {
                             const newB = e.target.value;
                             setFamilyDrafts((prev) => ({
                               ...prev,
-                              [famItem.family]: { building: newB, roomNumber: '' },
+                              [famItem.key]: { building: newB, roomNumber: '' },
                             }));
                           }}
                           className={`${fieldSm} ${touch} w-[calc(40%-0.25rem)] sm:w-28 font-medium`}
@@ -1583,13 +1464,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         </select>
 
                         <select
-                          aria-label={`Room for Family ${famItem.family}`}
+                          aria-label={`Room for ${famItem.heading}`}
                           value={currentRoom}
                           onChange={(e) => {
                             const newR = e.target.value;
                             setFamilyDrafts((prev) => ({
                               ...prev,
-                              [famItem.family]: { building: currentBuilding, roomNumber: newR },
+                              [famItem.key]: { building: currentBuilding, roomNumber: newR },
                             }));
                           }}
                           className={`${fieldSm} ${touch} w-[calc(60%-0.25rem)] sm:w-40 font-medium`}
@@ -1644,12 +1525,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           disabled={!currentRoom}
                           onClick={() => {
                             if (onBatchAllotFamily && currentRoom) {
-                              onBatchAllotFamily(currentTourId, famItem.family, currentBuilding, currentRoom);
+                              onBatchAllotFamily(currentTourId, famItem.family, currentBuilding, currentRoom, false, famItem.members.map((m) => m.id));
                             }
                           }}
                           className={`${btnSm.primary} ${touch} tabular-nums`}
                         >
-                          Allot family ({famItem.totalCount})
+                          {famItem.noFamily && famItem.totalCount === 1 ? 'Allot zair' : `Allot ${famItem.noFamily ? 'household' : 'family'} (${famItem.totalCount})`}
                         </button>
 
                         {famItem.allottedCount > 0 && onOpenSwitchRoomModal && (
@@ -1674,11 +1555,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             type="button"
                             onClick={() => {
                               if (onBatchAllotFamily) {
-                                onBatchAllotFamily(currentTourId, famItem.family, currentBuilding, '');
+                                onBatchAllotFamily(currentTourId, famItem.family, currentBuilding, '', false, famItem.members.map((m) => m.id));
                               }
                             }}
                             className={`${btnSm.ghost} ${touch}`}
-                            title="Clear allotment for this entire family"
+                            title={famItem.noFamily && famItem.totalCount === 1 ? 'Clear the room allotment for this zair' : 'Clear allotment for this entire family'}
                           >
                             Clear
                           </button>
@@ -1695,7 +1576,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               setSpecialGuestInitialScope('family');
                             }}
                             className={`${btnSm.ghost} ${touch}`}
-                            title={`Mark or edit special requirements for Family ${famItem.family}`}
+                            title={`Mark or edit special requirements for ${famItem.heading}`}
                           >
                             <Star className={`w-4 h-4 ${famHasSpecial ? 'fill-gold-400 text-gold-500' : ''}`} />
                             <span className={famHasSpecial ? 'text-gold-700' : ''}>
@@ -1706,7 +1587,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <button
                           type="button"
                           aria-expanded={isExpanded}
-                          onClick={() => toggleExpandFamily(famItem.family)}
+                          onClick={() => toggleExpandFamily(famItem.key)}
                           className={`${btnSm.ghost} ${touch}`}
                         >
                           {!readOnly && <Pencil className="w-4 h-4" />}
@@ -1923,241 +1804,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </section>
 
       {/* ========================================================================= */}
-      {/* ROOMS: the timeline (rooms down, days across) or the grid                  */}
+      {/* ROOMS: the timeline, rooms down and days across. The room grid is the       */}
+      {/* Buildings board at the top of the page.                                    */}
       {/* ========================================================================= */}
-      <SectionHeader
-        className="pt-2"
-        title="Rooms"
-        description={`${rooms.length} rooms across ${distinctBuildings.join(', ')}`}
-        actions={
-          <div role="tablist" aria-label="Room view" className={segTrack}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={roomsViewMode === 'timeline'}
-              onClick={() => setRoomsViewMode('timeline')}
-              className={segBtn(roomsViewMode === 'timeline')}
-            >
-              <Calendar className="w-4 h-4" />
-              Timeline
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={roomsViewMode === 'buttons'}
-              onClick={() => setRoomsViewMode('buttons')}
-              className={segBtn(roomsViewMode === 'buttons')}
-            >
-              <Building2 className="w-4 h-4" />
-              Grid
-            </button>
-          </div>
-        }
+      <RoomTimelineView
+        rooms={rooms}
+        reservations={reservations}
+        onAllotRoom={onAllotRoom}
+        onBatchAllotFamily={onBatchAllotFamily}
+        onAddReservation={onAddReservation}
+        userRole={userRole}
+        onOpenReceptionSlip={onOpenReceptionSlip}
+        onOpenQuickAllotModal={onOpenQuickAllotModal}
+        onOpenAddBuildingRooms={onOpenAddBuildingRooms}
+        onRefreshLiveComputerData={onRefreshLiveComputerData}
       />
-
-      {/* If Timeline View selected, render the dedicated RoomTimelineView */}
-      {roomsViewMode === 'timeline' && (
-        <RoomTimelineView
-          rooms={rooms}
-          reservations={reservations}
-          onAllotRoom={onAllotRoom}
-          onBatchAllotFamily={onBatchAllotFamily}
-          onAddReservation={onAddReservation}
-          userRole={userRole}
-          onOpenReceptionSlip={onOpenReceptionSlip}
-          onOpenQuickAllotModal={onOpenQuickAllotModal}
-          onOpenAddBuildingRooms={onOpenAddBuildingRooms}
-          onRefreshLiveComputerData={onRefreshLiveComputerData}
-        />
-      )}
-
-      {/* The room grid: every room as a small button, by building and floor, for any date */}
-      {roomsViewMode === 'buttons' && (
-        <section aria-label="Room grid" className={`${card} p-4 sm:p-6`}>
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-            <div className="min-w-0">
-              <h3 className="text-base font-semibold text-stone-950">Room vacancy and allotment</h3>
-              <p className="mt-1 text-[13px] text-stone-600">
-                Choose a room to see who is in it, switch rooms or allot a waiting zair.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-end gap-2">
-              <div>
-                <label htmlFor="overview-grid-date" className={fieldLabel}>
-                  Date
-                </label>
-                <input
-                  id="overview-grid-date"
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
-                  className={`${fieldSm} ${touch} cursor-pointer`}
-                />
-              </div>
-              <button type="button" onClick={() => setSelectedDate(todayStr)} className={`${btnSm.ghost} ${touch} mb-0.5`}>
-                Today
-              </button>
-              <button
-                type="button"
-                onClick={handleRefreshMatrix}
-                disabled={isRefreshingMatrix}
-                className={`${btnSm.secondary} ${touch} mb-0.5`}
-                title="Reload the room allotments and zaereen saved on this computer. The chosen date stays as it is."
-              >
-                <RefreshCw className={`w-4 h-4 text-stone-500 ${isRefreshingMatrix ? 'animate-spin' : ''}`} />
-                {isRefreshingMatrix ? 'Refreshing…' : 'Refresh grid'}
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
-            {/* Building */}
-            <div role="group" aria-label="Building" className={segTrack}>
-              <button type="button" aria-pressed={selectedHotel === 'ALL'} onClick={() => setSelectedHotel('ALL')} className={segBtn(selectedHotel === 'ALL')}>
-                All <span className="tabular-nums opacity-70">{rooms.length}</span>
-              </button>
-              {distinctBuildings.map((bldg) => {
-                const bldgCount = rooms.filter((r) => r.building.toLowerCase() === bldg.toLowerCase()).length;
-                const on = selectedHotel.toLowerCase() === bldg.toLowerCase();
-                return (
-                  <button key={bldg} type="button" aria-pressed={on} onClick={() => setSelectedHotel(bldg)} className={segBtn(on)}>
-                    {bldg} <span className="tabular-nums opacity-70">{bldgCount}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* State: each choice carries its swatch, so this row is the legend too */}
-            <div role="group" aria-label="Room state" className={segTrack}>
-              {(
-                [
-                  { id: 'all', label: 'All', count: filteredRooms.length, title: 'Every room' },
-                  {
-                    id: 'available',
-                    label: 'Vacant',
-                    count: completelyAvailableCount,
-                    title: 'Nobody in the room, the whole room is free',
-                    swatch: <RoomSwatch status="available" className="w-3 h-3 rounded-[3px]" />,
-                  },
-                  {
-                    id: 'partial',
-                    label: 'Has space',
-                    count: partialOccupiedCount,
-                    title: 'Occupied, with places still open for a zair',
-                    swatch: <RoomSwatch status="partial" className="w-3 h-3 rounded-[3px]" />,
-                  },
-                  {
-                    id: 'full',
-                    label: 'Full',
-                    count: fullOccupiedCount,
-                    title: 'Occupied, no space left',
-                    swatch: <RoomSwatch status="full" className="w-3 h-3 rounded-[3px]" />,
-                  },
-                  {
-                    id: 'blocked',
-                    label: 'Blocked',
-                    count: blockedCount,
-                    title: 'Blocked for maintenance or on hold',
-                    swatch: <RoomSwatch status="blocked" className="w-3 h-3 rounded-[3px] ring-1 ring-inset ring-stone-300" />,
-                  },
-                  {
-                    id: 'vip',
-                    label: 'VIP',
-                    count: vipRoomsCount,
-                    title: 'Rooms with a VIP Tour ID, marked with a small v',
-                    swatch: (
-                      <span aria-hidden="true" className="w-3.5 h-3.5 rounded-full bg-gold-300 text-[11px] leading-[14px] font-semibold text-stone-950 text-center">
-                        v
-                      </span>
-                    ),
-                  },
-                ] as { id: typeof statusFilter; label: string; count: number; title: string; swatch?: React.ReactNode }[]
-              ).map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  aria-pressed={statusFilter === o.id}
-                  onClick={() => setStatusFilter(o.id)}
-                  title={o.title}
-                  className={segBtn(statusFilter === o.id)}
-                >
-                  {o.swatch}
-                  {o.label} <span className="tabular-nums opacity-70">{o.count}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* The buildings, floor by floor */}
-          <div className="mt-5 space-y-5 border-t border-stone-200 pt-5">
-            {/* Burhani: Ground, Mezzanine, Floors 1 to 4 */}
-            {(selectedHotel === 'ALL' || selectedHotel.toLowerCase() === 'burhani') &&
-              (() => {
-                const burhaniRooms = rooms.filter((r) => r.building.toLowerCase() === 'burhani');
-                const byNumber = (list: Room[]) =>
-                  [...list].sort((a, b) => {
-                    const numA = parseInt(a.roomNumber.replace(/\D/g, '')) || 0;
-                    const numB = parseInt(b.roomNumber.replace(/\D/g, '')) || 0;
-                    return numA - numB;
-                  });
-                return renderGridBuilding('Burhani', `${burhaniRooms.length} rooms · Ground, Mezzanine, Floors 1 to 4`, burhaniRooms, [
-                  { label: 'Ground', rooms: byNumber(burhaniRooms.filter((r) => r.roomNumber.startsWith('G'))) },
-                  { label: 'Mezzanine', rooms: byNumber(burhaniRooms.filter((r) => r.roomNumber.startsWith('M'))) },
-                  { label: 'Floor 1 (101–110)', rooms: byNumber(burhaniRooms.filter((r) => r.floor === 1 && !r.roomNumber.startsWith('M'))) },
-                  { label: 'Floor 2 (201–210)', rooms: byNumber(burhaniRooms.filter((r) => r.floor === 2)) },
-                  { label: 'Floor 3 (301–310)', rooms: byNumber(burhaniRooms.filter((r) => r.floor === 3)) },
-                  { label: 'Floor 4 (401–410)', rooms: byNumber(burhaniRooms.filter((r) => r.floor === 4)) },
-                ]);
-              })()}
-
-            {/* Saifee: Floors 1 to 7 */}
-            {(selectedHotel === 'ALL' || selectedHotel.toLowerCase() === 'saifee') &&
-              (() => {
-                const saifeeRooms = rooms.filter((r) => r.building.toLowerCase() === 'saifee');
-                return renderGridBuilding(
-                  'Saifee',
-                  `${saifeeRooms.length} rooms · Floors 1 to 7`,
-                  saifeeRooms,
-                  [1, 2, 3, 4, 5, 6, 7].map((fl) => ({
-                    label: `Floor ${fl} (${fl}01–${fl}10)`,
-                    rooms: saifeeRooms.filter((r) => r.floor === fl).sort((a, b) => parseInt(a.roomNumber) - parseInt(b.roomNumber)),
-                  }))
-                );
-              })()}
-
-            {/* Every other building in the inventory (Badri, Mohammedi, any added later) */}
-            {distinctBuildings
-              .filter((bldg) => !['burhani', 'saifee'].includes(bldg.toLowerCase()))
-              .filter((bldg) => selectedHotel === 'ALL' || selectedHotel.toLowerCase() === bldg.toLowerCase())
-              .map((bldg) => {
-                const bldgRooms = rooms.filter((r) => r.building.toLowerCase() === bldg.toLowerCase());
-                if (bldgRooms.length === 0) return null;
-
-                // Group by floor
-                const floorMap = new Map<string, Room[]>();
-                bldgRooms.forEach((r) => {
-                  const flKey = r.floorLabel || `Floor ${r.floor}`;
-                  if (!floorMap.has(flKey)) floorMap.set(flKey, []);
-                  floorMap.get(flKey)!.push(r);
-                });
-
-                return renderGridBuilding(
-                  bldg,
-                  `${bldgRooms.length} rooms`,
-                  bldgRooms,
-                  Array.from(floorMap.entries()).map(([flLabel, flRooms]) => ({
-                    label: flLabel,
-                    rooms: [...flRooms].sort((a, b) => {
-                      const numA = parseInt(a.roomNumber.replace(/\D/g, '')) || 0;
-                      const numB = parseInt(b.roomNumber.replace(/\D/g, '')) || 0;
-                      return numA - numB;
-                    }),
-                  }))
-                );
-              })}
-          </div>
-        </section>
-      )}
 
       {/* Arrivals and departures for the chosen date */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
@@ -2198,7 +1859,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <span className="flex min-w-0 items-baseline">
                       <span className="w-[4.5rem] shrink-0 font-medium text-stone-800 tabular-nums">{formatTime(res.arrivalTime || SUBVENUE_ARRIVAL_TIME)}</span>
                       <span className="truncate tabular-nums" title={`Tour ${res.tourRefNo || res.tourId || '—'}${res.officeName ? ` · ${res.officeName}` : ''}`}>
-                        {res.family} · Tour {shortTour(res.tourRefNo || res.tourId) || '—'}
+                        {res.family ? `${res.family} · ` : ''}Tour {shortTour(res.tourRefNo || res.tourId) || '—'}
                         {res.officeName ? ` · ${res.officeName}` : ''}
                       </span>
                     </span>
@@ -2247,7 +1908,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <span className="flex min-w-0 max-w-full items-baseline">
                       <span className="w-[4.5rem] shrink-0 font-medium text-stone-800 tabular-nums">{formatTime(res.departureTime || SUBVENUE_DEPARTURE_TIME)}</span>
                       <span className="truncate tabular-nums" title={`Tour ${res.tourRefNo || res.tourId || '—'}${res.officeName ? ` · ${res.officeName}` : ''}`}>
-                        {res.family} · Tour {shortTour(res.tourRefNo || res.tourId) || '—'}
+                        {res.family ? `${res.family} · ` : ''}Tour {shortTour(res.tourRefNo || res.tourId) || '—'}
                         {res.officeName ? ` · ${res.officeName}` : ''}
                       </span>
                     </span>
@@ -2370,7 +2031,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 </span>
                               </div>
                               <div className="mt-0.5 text-[13px] text-stone-600 tabular-nums">
-                                Family {booking.family} · ITS {booking.itsId} · Tour {booking.tourRefNo || booking.tourId || '—'}
+                                {booking.family ? `Family ${booking.family} · ` : ''}ITS {booking.itsId} · Tour {booking.tourRefNo || booking.tourId || '—'}
                                 {booking.officeName ? ` · ${booking.officeName}` : ''}
                                 {booking.category ? ` · ${booking.category}` : ''}
                               </div>

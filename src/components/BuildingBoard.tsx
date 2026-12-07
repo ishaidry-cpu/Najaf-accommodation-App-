@@ -27,7 +27,13 @@ export interface BoardRoomState {
   currentOccupancy: number;
   maxCapacity: number;
   remainingSlots: number;
+  /** A VIP Tour ID (VIP written in the Tour ID) is in the room: the cell carries a small gold "v". */
+  isVip?: boolean;
+  vipTourIds?: string[];
 }
+
+/** Which rooms the board brings forward. The others stay in place, faded, so the floors keep their shape. */
+export type BoardFilter = 'all' | Occupancy | 'vip';
 
 /** How full a room is on the chosen day. The cell colour says this and nothing else. */
 type Occupancy = BoardRoomState['status'];
@@ -59,6 +65,32 @@ export const RoomSwatch: React.FC<{ status: Occupancy; className?: string }> = (
   />
 );
 
+/** The small gold "v" on a room with a VIP Tour ID. */
+const VipMark: React.FC<{ className?: string }> = ({ className = 'absolute -top-1 -left-1' }) => (
+  <span
+    aria-hidden="true"
+    className={`${className} min-w-3.5 h-3.5 px-0.5 rounded-full bg-gold-300 text-[11px] leading-[14px] font-semibold text-stone-950 text-center`}
+  >
+    v
+  </span>
+);
+
+const LEGEND_LABEL: Record<Occupancy, string> = { available: 'Vacant', partial: 'Has space', full: 'Full', blocked: 'Blocked' };
+const FILTER_PHRASE: Record<BoardFilter, string> = {
+  all: 'every room',
+  available: 'vacant rooms',
+  partial: 'occupied rooms with space',
+  full: 'full rooms',
+  blocked: 'blocked rooms',
+  vip: 'rooms with a VIP Tour ID',
+};
+
+/** A legend entry that doubles as a filter: quiet until chosen, then raised like a pressed chip. */
+const legendBtn = (on: boolean) =>
+  `inline-flex items-center gap-1.5 -mx-1.5 px-1.5 h-7 max-lg:h-10 rounded-md cursor-pointer transition ${
+    on ? 'bg-stone-900 text-white [&>span:last-child]:text-stone-300' : 'hover:bg-stone-100'
+  }`;
+
 const MOVEMENT_ICON: Record<Movement, React.FC<{ className?: string; 'aria-hidden'?: boolean }>> = {
   leaving: LogOut,
   arriving: LogIn,
@@ -84,6 +116,7 @@ interface BoardCell {
   room: Room;
   occupancy: Occupancy;
   movement: Movement | null;
+  isVip: boolean;
   name: string;
 }
 
@@ -104,13 +137,31 @@ interface BuildingBoardProps {
   isToday: boolean;
   /** Opens the room's details. Without it the cells are not interactive. */
   onSelectRoom?: (room: Room) => void;
+  /** The room whose details are open, outlined on the board. */
+  selectedRoomId?: string | null;
+  /** The room-state filter. With `onFilterChange` the legend entries become the filter buttons. */
+  filter?: BoardFilter;
+  onFilterChange?: (filter: BoardFilter) => void;
+  /** Extra controls under the heading: the date, Today, Refresh and the building choice. */
+  controls?: React.ReactNode;
 }
 
-export const BuildingBoard: React.FC<BuildingBoardProps> = ({ rooms, getRoomState, date, isToday, onSelectRoom }) => {
+export const BuildingBoard: React.FC<BuildingBoardProps> = ({
+  rooms,
+  getRoomState,
+  date,
+  isToday,
+  onSelectRoom,
+  selectedRoomId,
+  filter = 'all',
+  onFilterChange,
+  controls,
+}) => {
   const dayWord = isToday ? 'today' : `on ${formatDay(date)}`;
 
-  const { buildings, totals, moves } = useMemo(() => {
+  const { buildings, totals, moves, vipCount } = useMemo(() => {
     const totals: Record<Occupancy, number> = { available: 0, partial: 0, full: 0, blocked: 0 };
+    let vipCount = 0;
     const moves: Record<Movement, number> = { leaving: 0, arriving: 0, turnover: 0 };
     const when = isToday ? 'today' : `on ${formatDay(date)}`;
 
@@ -143,15 +194,19 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({ rooms, getRoomStat
       } else {
         parts.push(occupancy === 'full' ? 'full' : `has space for ${st.remainingSlots} more`);
         parts.push(people(who.length));
+        parts.push(`${st.currentOccupancy} of ${st.maxCapacity} places taken`);
         if (tourList(who)) parts.push(tourList(who));
         if (lastOut) parts.push(`leaves ${formatDay(lastOut)}`);
       }
+      const isVip = occupancy !== 'blocked' && !!st.isVip;
+      if (isVip) parts.push(`VIP tour${st.vipTourIds?.length ? ` ${st.vipTourIds.join(', ')}` : ''}`);
       if (leavers.length > 0) parts.push(`${people(leavers.length)} leaving ${when}`);
       if (arrivers.length > 0) parts.push(`${people(arrivers.length)} arriving ${when}`);
 
       totals[occupancy] += 1;
       if (movement) moves[movement] += 1;
-      return { room, occupancy, movement, name: `${buildingName} ${room.roomNumber}, ${parts.join(', ')}` };
+      if (isVip) vipCount += 1;
+      return { room, occupancy, movement, isVip, name: `${buildingName} ${room.roomNumber}, ${parts.join(', ')}` };
     };
     // Buildings in the order the rest of the app lists them, keeping only those that have rooms.
     const byBuilding = new Map<string, Room[]>();
@@ -194,15 +249,15 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({ rooms, getRoomStat
       });
     });
 
-    return { buildings, totals, moves };
+    return { buildings, totals, moves, vipCount };
   }, [rooms, getRoomState, date, isToday]);
 
-  const legend: { status: Occupancy; label: string }[] = [
-    { status: 'available', label: 'Vacant' },
-    { status: 'partial', label: 'Has space' },
-    { status: 'full', label: 'Full' },
-    { status: 'blocked', label: 'Blocked' },
-  ];
+  const shown = (c: BoardCell) => filter === 'all' || (filter === 'vip' ? c.isVip : c.occupancy === filter);
+
+  const legend: { status: Occupancy; label: string }[] = (['available', 'partial', 'full', 'blocked'] as Occupancy[]).map((status) => ({
+    status,
+    label: LEGEND_LABEL[status],
+  }));
   const movementLegend: { kind: Movement; label: string }[] = [
     { kind: 'leaving', label: `Leaving ${dayWord}` },
     { kind: 'arriving', label: `Arriving ${dayWord}` },
@@ -220,13 +275,47 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({ rooms, getRoomStat
           Every room, floor by floor.{onSelectRoom ? ' Choose a room to see who is in it and when they depart.' : ''}
         </p>
         <ul className="mt-3 xl:mt-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 xl:order-2 xl:justify-end" aria-label="Room states">
-          {legend.map((l) => (
-            <li key={l.status} className="flex items-center gap-1.5 text-[13px] text-stone-700">
-              <RoomSwatch status={l.status} />
-              <span>{l.label}</span>
-              <span className="tabular-nums text-stone-500">{totals[l.status]}</span>
+          {legend.map((l) => {
+            const inner = (
+              <>
+                <RoomSwatch status={l.status} />
+                <span>{l.label}</span>
+                <span className="tabular-nums text-stone-500">{totals[l.status]}</span>
+              </>
+            );
+            return (
+              <li key={l.status} className="flex items-center gap-1.5 text-[13px] text-stone-700">
+                {onFilterChange ? (
+                  <button
+                    type="button"
+                    aria-pressed={filter === l.status}
+                    onClick={() => onFilterChange(filter === l.status ? 'all' : l.status)}
+                    title={filter === l.status ? 'Show every room again' : `Bring forward the ${l.label.toLowerCase()} rooms`}
+                    className={legendBtn(filter === l.status)}
+                  >
+                    {inner}
+                  </button>
+                ) : (
+                  inner
+                )}
+              </li>
+            );
+          })}
+          {onFilterChange && (vipCount > 0 || filter === 'vip') && (
+            <li className="flex items-center gap-1.5 text-[13px] text-stone-700">
+              <button
+                type="button"
+                aria-pressed={filter === 'vip'}
+                onClick={() => onFilterChange(filter === 'vip' ? 'all' : 'vip')}
+                title={filter === 'vip' ? 'Show every room again' : 'Bring forward the rooms with a VIP Tour ID'}
+                className={legendBtn(filter === 'vip')}
+              >
+                <VipMark className="static" />
+                <span>VIP</span>
+                <span className="tabular-nums text-stone-500">{vipCount}</span>
+              </button>
             </li>
-          ))}
+          )}
           {movementLegend.map((l) => {
             const Icon = MOVEMENT_ICON[l.kind];
             return (
@@ -239,6 +328,19 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({ rooms, getRoomStat
           })}
         </ul>
       </div>
+
+      {controls && <div className="mt-4">{controls}</div>}
+
+      {filter !== 'all' && (
+        <p className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-stone-600" role="status">
+          Showing {FILTER_PHRASE[filter]}; the other rooms are faded.
+          {onFilterChange && (
+            <button type="button" onClick={() => onFilterChange('all')} className="font-medium text-brand-700 hover:underline cursor-pointer max-lg:py-2">
+              Show all rooms
+            </button>
+          )}
+        </p>
+      )}
 
       <div className="mt-5 grid grid-cols-1 xl:grid-cols-2 gap-x-8 gap-y-6 border-t border-stone-200 pt-5">
         {buildings.map((b) => (
@@ -262,13 +364,17 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({ rooms, getRoomStat
                     style={{ '--board-cols': b.columns } as React.CSSProperties}
                   >
                     {f.cells.map((c) => {
-                      const cls = `relative h-10 sm:h-8 rounded-md flex items-center justify-center text-xs tabular-nums ${ROOM_LOOK[c.occupancy]}`;
+                      const faded = !shown(c);
+                      const cls = `relative h-10 sm:h-8 rounded-md flex items-center justify-center text-xs tabular-nums transition-opacity ${ROOM_LOOK[c.occupancy]} ${
+                        faded ? 'opacity-25' : ''
+                      } ${selectedRoomId === c.room.id ? 'outline-2 outline-offset-1 outline-stone-900' : ''}`;
                       const style = c.occupancy === 'blocked' ? HATCH : undefined;
                       const Mark = c.movement ? MOVEMENT_ICON[c.movement] : null;
                       const content = (
                         <>
                           {c.room.roomNumber}
                           {Mark && <Mark aria-hidden className="absolute top-0.5 right-0.5 w-2.5 h-2.5 opacity-90" />}
+                          {c.isVip && <VipMark />}
                         </>
                       );
                       return onSelectRoom ? (
