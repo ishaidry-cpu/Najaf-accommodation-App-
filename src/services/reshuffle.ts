@@ -199,9 +199,9 @@ export interface ReshuffleReport {
   overNow: number;
   overAfter: number;
   faizNights: { requested: number; kept: number };
-  /** No plan fits the limits under these settings; `planned` then keeps the approved stays. */
+  /** Some day stays over its limit even with this plan (kept as low as possible), or no plan could be worked out. */
   infeasible: boolean;
-  /** The solver hit its time limit: the plan fits but may not be the best possible. */
+  /** The solver hit its time limit: the plan may not be the best possible. */
   timedOut: boolean;
   /** Offices matched by the hotel-office words, with their Faiz groups in the window. */
   matchedOffices: string[];
@@ -317,7 +317,10 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   const variables: Record<string, Record<string, number>> = {};
   const binaries: Record<string, 1> = {};
   faizTours.forEach((_, i) => { constraints[`one${i}`] = { equal: 1 }; });
-  const rows = new Set(options.flatMap(o => o.fills));
+  // A day the groups outside the window already fill beyond the limit cannot be fixed by this plan: it is left out and
+  // reported, so it does not push every allowed group off that day for nothing.
+  const rows = [...new Set(options.flatMap(o => o.fills))].filter(k => (others.get(k) ?? 0) <= limits[k.split('|')[0] as City]);
+  const rowSet = new Set(rows);
   for (const k of rows) {
     const [city] = k.split('|') as [City];
     constraints[`cap|${k}`] = { max: limits[city] - (others.get(k) ?? 0) };
@@ -335,7 +338,7 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   options.forEach((o, j) => {
     const v: Record<string, number> = { [`one${o.tour}`]: 1, moved: o.hotel.length ? 1 : 0, changed: o.changed ? 1 : 0, nights: o.faizNights };
     const pax = faizTours[o.tour].paxFaiz;
-    for (const k of o.fills) v[`cap|${k}`] = (v[`cap|${k}`] ?? 0) + pax;
+    for (const k of o.fills) if (rowSet.has(k)) v[`cap|${k}`] = (v[`cap|${k}`] ?? 0) + pax;
     links.forEach((group, g) => {
       for (let m = 1; m < group.length; m++) {
         const sign = faizTours[o.tour].id === group[0] ? 1 : faizTours[o.tour].id === group[m] ? -1 : 0;
@@ -347,10 +350,12 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
     variables[`x${j}`] = v;
     binaries[`x${j}`] = 1;
   });
-  for (const k of ['moved', 'changed', 'nights']) for (const v of Object.values(variables)) v[`${k}_bound`] = v[k];
+  // A day may be over its limit already because of groups outside the window: allow overflow, and keep it as low as possible first.
+  for (const k of rows) variables[`over|${k}`] = { [`cap|${k}`]: -1, overflow: 1 };
+  for (const k of ['overflow', 'moved', 'changed', 'nights']) for (const v of Object.values(variables)) v[`${k}_bound`] = v[k] ?? 0;
 
   let timedOut = false;
-  const solve = (optimize: 'moved' | 'changed' | 'nights', opType: 'min' | 'max') => {
+  const solve = (optimize: 'overflow' | 'moved' | 'changed' | 'nights', opType: 'min' | 'max') => {
     const start = Date.now();
     const r = solver.Solve({ optimize, opType, constraints, variables, binaries, options: { timeout: LP_TIMEOUT_MS } } as never) as
       { feasible: boolean; result: number; [x: string]: unknown };
@@ -359,20 +364,20 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   };
   let chosen: Option[] | null = null;
   if (options.length) {
-    const moved = solve('moved', 'min');
-    if (moved.feasible) {
-      constraints.moved_bound = { max: Math.round(moved.result) + 0.5 };
-      const changed = solve('changed', 'min');
-      if (changed.feasible) constraints.changed_bound = { max: Math.round(changed.result) + 0.5 };
-      const final = solve('nights', 'max');
-      const best = final.feasible ? final : changed.feasible ? changed : moved;
-      const picks = options.filter((_, j) => Number(best[`x${j}`] ?? 0) > 0.5);
-      if (picks.length === faizTours.length && new Set(picks.map(p => p.tour)).size === faizTours.length) chosen = picks;
+    // In order: least overflow, fewest groups in a hotel, fewest changed stays, most Faiz pax-nights.
+    let best: ReturnType<typeof solve> | null = null;
+    for (const [name, sense] of [['overflow', 'min'], ['moved', 'min'], ['changed', 'min'], ['nights', 'max']] as const) {
+      const r = solve(name, sense);
+      if (!r.feasible) break;
+      best = r;
+      const v = Math.round(r.result);
+      constraints[`${name}_bound`] = sense === 'min' ? { max: v + 0.5 } : { min: v - 0.5 };
     }
+    const picks = best ? options.filter((_, j) => Number(best![`x${j}`] ?? 0) > 0.5) : [];
+    if (picks.length === faizTours.length && new Set(picks.map(p => p.tour)).size === faizTours.length) chosen = picks;
   }
-  const infeasible = faizTours.length > 0 && !chosen;
-  if (infeasible) notes.push('No plan fits these limits, even with every allowed group in a hotel. Allow more offices, allow hotels for both trips, or raise the limits.');
-  if (timedOut) notes.push('The solver stopped at its time limit: this plan fits the limits but may not be the smallest change possible.');
+  if (faizTours.length && !chosen) notes.push('The plan could not be worked out, so the approved stays are shown. Try a shorter window.');
+  if (timedOut) notes.push('The solver stopped at its time limit: this plan may not be the smallest change possible.');
 
   const linkedNames = new Map<number, string[]>();
   for (const g of links) for (const id of g) linkedNames.set(id, g.filter(x => x !== id).map(x => tourLabel(faizTours[index.get(x)!].ref)));
@@ -397,6 +402,20 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
       const k = key(city, d);
       days.push({ date: d, city, limit: limits[city], now: now.get(k) ?? 0, after: after.get(k) ?? 0, others: others.get(k) ?? 0 });
     }
+  }
+  const over = days.filter(r => r.after > r.limit);
+  const infeasible = faizTours.length > 0 && (!chosen || over.length > 0);
+  const outside = over.filter(r => r.others > r.limit);
+  const inside = over.filter(r => r.others <= r.limit);
+  const dayList = (xs: DayRow[]) => xs.slice(0, 4).map(r => `${CITY_NAME[r.city]} ${fmtDay(r.date)}`).join(', ') + (xs.length > 4 ? ` and ${xs.length - 4} more` : '');
+  if (outside.length) {
+    notes.push(`${dayList(outside)}: already over the limit with approved groups arriving outside ${fmtDay(settings.from)}–${fmtDay(settings.to)} ` +
+      `(${outside[0].others}/${outside[0].limit} before this window's groups). Widen the arrival dates to include them.`);
+  }
+  if (inside.length) {
+    const worst = inside.reduce((m, r) => (r.after - r.limit > m.after - m.limit ? r : m), inside[0]);
+    notes.push(`${dayList(inside)}: still over the limit with every allowed group in a hotel (worst ${CITY_NAME[worst.city]} ${fmtDay(worst.date)}, ${worst.after}/${worst.limit}). ` +
+      'Allow more offices or hotels for both trips, or raise the limit.');
   }
   const missing = days.filter(r => !snapshot.dashboard.some(c => c.city === r.city && c.date === r.date));
   if (missing.length) notes.push(`NKERP's dashboard was not read for ${fmtDay(missing[0].date)}${missing.length > 2 ? ' and later days' : ''}: refresh from NKERP to cover the whole window.`);
@@ -436,7 +455,6 @@ const titleCase = (w: string) => (w.length <= 3 ? w.toUpperCase() : w[0].toUpper
 /** "4 groups go to hotel (131 pax), from Karachi and Mumbai. 5 groups swap city order. Everyone else (72 groups): no change." */
 export function summaryLine(r: ReshuffleReport): string {
   if (!r.planned.length) return 'No approved Tour ID with Faiz pax arrives in this window.';
-  if (r.infeasible) return 'No plan fits these limits with the offices allowed to go to a hotel.';
   const words = officeWords(r.settings.hotelOffices);
   const from = words.filter(w => r.hotelMoves.some(p => officeAllowed(p.tour, [w]))).map(titleCase);
   const pax = r.hotelMoves.reduce((n, p) => n + p.tour.paxFaiz, 0);
@@ -447,6 +465,7 @@ export function summaryLine(r: ReshuffleReport): string {
       ? `${g(r.swaps.length)} swap${r.swaps.length === 1 ? 's' : ''} city order (still in Faiz).`
       : `${g(r.swaps.length)} ${r.swaps.length === 1 ? 'changes its' : 'change their'} city order or dates (still in Faiz).`,
     `Everyone else (${g(r.unchanged.length)}): no change.`,
+    r.overAfter ? `Still over the limit on ${r.overAfter} city-day${r.overAfter === 1 ? '' : 's'}.` : '',
   ];
   return parts.filter(Boolean).join(' ');
 }

@@ -78,14 +78,30 @@ test('sends the fewest groups to a hotel, only from the offices allowed', () => 
   assert.ok(fits(kenya));
 });
 
-test('says so when no plan fits, and keeps the approved stays', () => {
+test('when no plan fits, still gives the plan with the least overflow and says which days stay over', () => {
   const a = tour({ office: 'Faiz E Husainy Karachi', pax: 8 });
   const b = tour({ office: 'Faiz E Husainy Kenya', pax: 11 });
   const r = planReshuffle(snapshotOf([a, b]), settings({ hotelOffices: 'Nowhere' }));
   assert.equal(r.infeasible, true);
-  assert.ok(r.notes.some(n => /No plan fits/.test(n)));
-  assert.deepEqual(r.planned.map(p => p.segments), [a.approved, b.approved]);
-  assert.match(summaryLine(r), /No plan fits/);
+  assert.equal(r.hotelMoves.length, 0);
+  // Opposite orders: only the 11-pax group's own days are over, by 1 pax each.
+  assert.notEqual(r.planned[0].segments[0].city, r.planned[1].segments[0].city);
+  assert.ok(r.days.every(d => d.after <= 11));
+  assert.equal(r.overAfter, 5);
+  assert.ok(r.notes.some(n => /still over the limit with every allowed group in a hotel \(worst .*, 11\/10\)\. Allow more offices/.test(n)));
+  assert.match(summaryLine(r), /Still over the limit on 5 city-days\./);
+});
+
+test('a day already over the limit because of groups outside the window is reported, not chased', () => {
+  const a = tour({ office: 'Faiz E Husainy Karachi', pax: 8 });
+  const b = tour({ office: 'Faiz E Husainy Kenya', pax: 6 });
+  // 12 Najaf places on 1 Dec are held by a group that arrived earlier: over the limit of 10 whatever happens.
+  const r = planReshuffle(snapshotOf([a, b], [{ id: 999, city: 'NAJAF', date: '2026-12-01', faiz: 12 }]), settings());
+  // Without that day the two groups fit by swapping one order: nobody is sent to a hotel to shave the day.
+  assert.equal(r.hotelMoves.length, 0);
+  assert.ok(r.days.filter(d => !(d.city === 'NAJAF' && d.date === '2026-12-01')).every(d => d.after <= d.limit));
+  assert.ok(r.notes.some(n => /Najaf 1 Dec: already over the limit with approved groups arriving outside 1 Dec–5 Dec \(12\/10/.test(n)));
+  assert.ok(r.notes.some(n => /Widen the arrival dates/.test(n)));
 });
 
 test('follows a chat request\'s dates, and keeps other approved load as it is', () => {

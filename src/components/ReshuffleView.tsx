@@ -206,7 +206,7 @@ export const ReshuffleView: React.FC = () => {
           Read from NKERP {ago(snapshot?.collectedAt ?? null)}{snapshot?.window ? ` · approved arrivals ${fmtDay(snapshot.window.from)}–${fmtDay(snapshot.window.to, true)}` : ''}
           {snapshot?.errors.length ? ` · ${snapshot.errors.length} read problem${snapshot.errors.length === 1 ? '' : 's'}` : ''}</p>}
         actions={<>
-          <button type="button" className={btn.secondary} disabled={!r || working || r.infeasible} onClick={() => r && downloadReshuffleExcel(r)}
+          <button type="button" className={btn.secondary} disabled={!r || working || !r.planned.length} onClick={() => r && downloadReshuffleExcel(r)}
             title="Download this report as an Excel workbook"><Download className="w-4 h-4" />Download Excel</button>
           <button type="button" className={btn.secondary} onClick={readNkerp} disabled={working || busy === 'loading'}>
             {busy === 'reading' ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
@@ -225,7 +225,8 @@ export const ReshuffleView: React.FC = () => {
         <header className="px-4 sm:px-5 py-3.5 border-b border-stone-200">
           <h2 id="reshuffle-settings" className="text-base font-semibold text-stone-950">Report settings</h2>
         </header>
-        <div className="p-4 sm:p-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {/* Locked until the saved settings arrive, so they never overwrite what someone has typed. */}
+        <fieldset disabled={busy === 'loading'} className="min-w-0 border-0 p-4 sm:p-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4 disabled:opacity-60">
           <label className="block"><span className={fieldLabel}>Arrivals from</span>
             <input type="date" className={`${field} tabular-nums`} value={draft.from} onChange={e => set('from', e.target.value)} /></label>
           <label className="block"><span className={fieldLabel}>Arrivals to</span>
@@ -254,7 +255,7 @@ export const ReshuffleView: React.FC = () => {
               <span>A group may keep the dates approved now<span className="block text-[13px] text-stone-600">Off: every group follows the approval rules (chat request, else the balanced split).</span></span>
             </label>
           </div>
-        </div>
+        </fieldset>
         <footer className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-t border-stone-200 bg-stone-50">
           <p className="text-[13px] text-stone-600 max-w-[60ch]">
             {needsRead ? 'Generating reads the approved Tour IDs for these dates from NKERP first (about half a minute).'
@@ -283,7 +284,7 @@ export const ReshuffleView: React.FC = () => {
               {stale && <span className={chip('wait')}>Settings changed: generate again</span>}
             </div>
             <p className="mt-2 text-[15px] text-stone-800 max-w-[80ch]">{summaryLine(r)}</p>
-            {!r.infeasible && r.planned.length > 0 && (
+            {r.planned.length > 0 && (
               <p className="mt-1 text-sm text-stone-600 tabular-nums">Today the approved tours go up to Najaf {r.peaks.now.NAJAF} and Karbala {r.peaks.now.KARBALA}.{' '}
                 {r.overAfter ? <span className="text-rose-700 font-medium">{r.overAfter} city-day{r.overAfter === 1 ? '' : 's'} still over the limit.</span>
                   : `After this reshuffle the busiest days are Najaf ${r.peaks.after.NAJAF} and Karbala ${r.peaks.after.KARBALA}: every day fits.`}</p>
@@ -308,7 +309,7 @@ export const ReshuffleView: React.FC = () => {
             </div>
           )}
 
-          {!r.infeasible && r.planned.length > 0 && <>
+          {r.planned.length > 0 && <>
             <Section title={`1. Groups that go to hotel${r.hotelMoves.length ? ` (${r.hotelMoves.length})` : ''}`}
               hint={r.hotelMoves.length ? 'Talk to these Tour Operators first.' : 'Every group fits in Faiz.'}>
               {r.hotelMoves.length > 0 && <GroupTable rows={r.hotelMoves} mode="hotel" />}
@@ -328,7 +329,7 @@ export const ReshuffleView: React.FC = () => {
             </div>
           </>}
 
-          {r.planned.length > 0 && !r.infeasible && (
+          {r.planned.length > 0 && (
             <Section title="Faiz pax per day: now vs after" hint="Red: over the limit. Green: within 5 pax of it.">
               <DailyTable report={r} />
             </Section>
