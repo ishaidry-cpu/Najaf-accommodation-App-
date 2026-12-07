@@ -72,11 +72,26 @@ export interface ReshuffleSettings {
   allowBothHotel: boolean;
   /** A group may keep exactly the city stays approved now. */
   keepApproved: boolean;
+  /**
+   * Office by office: 'exit' lets the office's groups go to a hotel and swap, 'swap' keeps them in Faiz (they may only
+   * swap order or dates). Keyed by the office name in lower case (`officeKey`); an office not listed follows `hotelOffices`.
+   */
+  officeRules: Record<string, OfficeMode>;
+  /** Tour IDs sent to a hotel in the chosen cities whatever the other settings say; the plan works around them. */
+  preExits: PreExit[];
+}
+
+export type OfficeMode = 'exit' | 'swap';
+export interface PreExit {
+  /** The Tour ID as typed: the full reference, "2026/3161" or "3161". */
+  ref: string;
+  cities: City[];
 }
 
 export const defaultReshuffleSettings = (today: string): ReshuffleSettings => ({
   from: today, to: addDays(today, 15), limits: { NAJAF: 290, KARBALA: 390 },
   hotelOffices: 'Karachi, UAE, Mumbai', hotelPaxMin: 0, hotelPaxMax: 0, allowBothHotel: true, keepApproved: true,
+  officeRules: {}, preExits: [],
 });
 
 const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
@@ -94,6 +109,22 @@ export function normalizeReshuffleSettings(input: unknown, today: string): Reshu
   let paxMin = limit(x.hotelPaxMin, d.hotelPaxMin);
   let paxMax = limit(x.hotelPaxMax, d.hotelPaxMax);
   if (paxMax > 0 && paxMax < paxMin) [paxMin, paxMax] = [paxMax, paxMin];
+  const officeRules: Record<string, OfficeMode> = {};
+  if (x.officeRules && typeof x.officeRules === 'object' && !Array.isArray(x.officeRules)) {
+    for (const [k, v] of Object.entries(x.officeRules).slice(0, 300)) {
+      const name = k.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 160);
+      if (name && (v === 'exit' || v === 'swap')) officeRules[name] = v;
+    }
+  }
+  const preExits: PreExit[] = [];
+  for (const e of Array.isArray(x.preExits) ? x.preExits.slice(0, 200) : []) {
+    const ref = typeof e?.ref === 'string' ? e.ref.replace(/\s+/g, '').slice(0, 60) : '';
+    const cities = CITIES.filter(c => Array.isArray(e?.cities) && e.cities.includes(c));
+    if (!ref || !cities.length) continue;
+    const at = preExits.findIndex(p => refKey(p.ref) === refKey(ref));
+    if (at >= 0) preExits.splice(at, 1);
+    if (preExits.length < 100) preExits.push({ ref, cities });
+  }
   return {
     from, to,
     limits: { NAJAF: limit(x.limits?.NAJAF, d.limits.NAJAF), KARBALA: limit(x.limits?.KARBALA, d.limits.KARBALA) },
@@ -101,6 +132,7 @@ export function normalizeReshuffleSettings(input: unknown, today: string): Reshu
     hotelPaxMin: paxMin, hotelPaxMax: paxMax,
     allowBothHotel: typeof x.allowBothHotel === 'boolean' ? x.allowBothHotel : d.allowBothHotel,
     keepApproved: typeof x.keepApproved === 'boolean' ? x.keepApproved : d.keepApproved,
+    officeRules, preExits,
   };
 }
 
@@ -140,6 +172,33 @@ function cleanSegments(segments: Segment[]) {
   for (const s of segments) if (!out.some(o => o.city === s.city && o.start === s.start && o.end === s.end)) out.push(s);
   return out.sort((a, b) => a.start.localeCompare(b.start));
 }
+
+/** The key of an office in `officeRules`. */
+export const officeKey = (t: Pick<ReshuffleTour, 'office' | 'toName' | 'partnerOffice'>) => officeName(t).toLowerCase();
+/** Exit and swap, or swap only: the office's own choice, else the hotel-office words. */
+export function officeMode(t: Pick<ReshuffleTour, 'office' | 'toName' | 'partnerOffice'>, s: Pick<ReshuffleSettings, 'hotelOffices' | 'officeRules'>,
+  words = officeWords(s.hotelOffices)): OfficeMode {
+  return s.officeRules?.[officeKey(t)] ?? (officeAllowed(t, words) ? 'exit' : 'swap');
+}
+/** The group may go to a hotel under these settings: its office exits and its size is in range (a pre-exit aside). */
+export function exitAllowed(t: Pick<ReshuffleTour, 'office' | 'toName' | 'partnerOffice' | 'paxFaiz'>, s: ReshuffleSettings, words = officeWords(s.hotelOffices)) {
+  return officeMode(t, s, words) === 'exit' && sizeAllowed(t, s);
+}
+
+/** "NKERP/TOUR/2026/3161", "2026/3161" and "3161" as one comparable form. */
+function refKey(ref: string) { return tourLabel(ref.replace(/\s+/g, '')).toLowerCase(); }
+/** The typed Tour ID names this tour: the whole reference, or its end ("3161", "2026/3161"). */
+export function refMatches(ref: string, typed: string) {
+  const a = refKey(ref), b = refKey(typed);
+  return Boolean(b) && (a === b || a.endsWith(`/${b}`));
+}
+/** The cities the tour is pre-exited to, if one of the pre-exits names it. */
+export function preExitOf(t: Pick<ReshuffleTour, 'ref'>, preExits: PreExit[]): City[] {
+  const hit = preExits.find(p => refMatches(t.ref, p.ref));
+  return hit ? hit.cities : [];
+}
+/** "Najaf", "Karbala", "Najaf and Karbala". */
+export const preExitText = (cities: City[]) => cities.map(c => CITY_NAME[c]).join(' and ');
 
 /** The group's Faiz pax is within the chosen size for hotel moves. */
 export function sizeAllowed(t: Pick<ReshuffleTour, 'paxFaiz'>, s: Pick<ReshuffleSettings, 'hotelPaxMin' | 'hotelPaxMax'>) {
@@ -184,6 +243,8 @@ export interface PlannedTour {
   faizNights: number;
   /** The group may go to a hotel under these settings (office and group size). */
   hotelAllowed: boolean;
+  /** Pre-exited by Tour ID: the cities where it goes to a hotel whatever else the plan does. */
+  preExit: City[];
   /** Tour IDs this one is linked to in chat (moved together). */
   linked: string[];
 }
@@ -307,21 +368,42 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   const options: Option[] = [];
   const rules = new Map<number, StayRule>();
   const allowed = new Map<number, boolean>();
+  const forcedOf = new Map<number, City[]>();
   faizTours.forEach((t, i) => {
-    const { rule, choices } = stayChoices(t, settings.keepApproved);
+    const { rule, choices: all } = stayChoices(t, settings.keepApproved);
     rules.set(t.id, rule);
-    const may = officeAllowed(t, words) && sizeAllowed(t, settings);
+    const may = exitAllowed(t, settings, words);
     allowed.set(t.id, may);
+    // A pre-exit fixes the hotel in its cities; a city the group never stays in is left out of it.
+    const asked = preExitOf(t, settings.preExits);
+    const visits = new Set(all.flatMap(c => c.map(s => s.city)));
+    let forced = asked.filter(c => visits.has(c));
+    if (asked.length && forced.length < asked.length) {
+      const gone = asked.filter(c => !visits.has(c));
+      notes.push(`${tourLabel(t.ref)} does not stay in ${preExitText(gone)}, so it ${forced.length ? `is pre-exited in ${preExitText(forced)} only` : 'was not pre-exited'}.`);
+    }
+    let choices = forced.length ? all.filter(c => forced.every(city => c.some(s => s.city === city))) : all;
+    if (!choices.length) {
+      notes.push(`${tourLabel(t.ref)} never stays in both cities, so it was not pre-exited.`);
+      forced = [];
+      choices = all;
+    }
+    if (forced.length) forcedOf.set(t.id, forced);
     const seen = new Set<string>();
     for (const segments of choices) {
       const cities = [...new Set(segments.map(s => s.city))];
-      const hotelSets: City[][] = [[]];
+      let hotelSets: City[][] = [[]];
       if (may) {
         if (cities.length === 1) hotelSets.push(cities);
         else {
           hotelSets.push(['KARBALA'], ['NAJAF']);
           if (settings.allowBothHotel) hotelSets.push(['KARBALA', 'NAJAF']);
         }
+      }
+      if (forced.length) {
+        // The pre-exit itself, and any wider hotel choice the settings allow on top of it.
+        hotelSets = [forced, ...hotelSets.filter(h => forced.every(c => h.includes(c)))]
+          .map(h => (['KARBALA', 'NAJAF'] as City[]).filter(c => h.includes(c)));
       }
       for (const hotel of hotelSets) {
         const sig = JSON.stringify([segments, hotel]);
@@ -350,9 +432,14 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   const index = new Map(faizTours.map((t, i) => [t.id, i]));
   const links = linkedGroups(faizTours);
   links.forEach((group, g) => {
+    if (group.some(id => forcedOf.has(id))) {
+      const names = group.filter(id => forcedOf.has(id)).map(id => tourLabel(faizTours[index.get(id)!].ref));
+      notes.push(`${joinWords(names)} ${names.length === 1 ? 'is' : 'are'} pre-exited, so the Tour IDs linked to ${names.length === 1 ? 'it' : 'them'} in chat choose their hotel on their own.`);
+    }
     for (let m = 1; m < group.length; m++) {
       const a = index.get(group[0])!, b = index.get(group[m])!;
-      for (const city of CITIES) constraints[`link${g}_${m}_${city}`] = { equal: 0 };
+      const free = !forcedOf.has(group[0]) && !forcedOf.has(group[m]);
+      if (free) for (const city of CITIES) constraints[`link${g}_${m}_${city}`] = { equal: 0 };
       const ta = faizTours[a], tb = faizTours[b];
       if (tripStart(ta) === tripStart(tb) && tripEnd(ta) === tripEnd(tb)) constraints[`link${g}_${m}_first`] = { equal: 0 };
     }
@@ -365,7 +452,7 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
       for (let m = 1; m < group.length; m++) {
         const sign = faizTours[o.tour].id === group[0] ? 1 : faizTours[o.tour].id === group[m] ? -1 : 0;
         if (!sign) continue;
-        for (const city of CITIES) if (o.hotel.includes(city)) v[`link${g}_${m}_${city}`] = sign;
+        for (const city of CITIES) if (o.hotel.includes(city) && `link${g}_${m}_${city}` in constraints) v[`link${g}_${m}_${city}`] = sign;
         if (`link${g}_${m}_first` in constraints && o.segments[0]?.city === 'KARBALA') v[`link${g}_${m}_first`] = sign;
       }
     });
@@ -409,7 +496,7 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
     const hotel = o ? o.hotel : [];
     const faizNights = o ? o.faizNights : segments.reduce((n, s) => n + daysBetween(s.start, s.end), 0) * t.paxFaiz;
     return { tour: t, rule: rules.get(t.id)!, segments, hotel, changed: o ? o.changed : false, faizNights,
-      hotelAllowed: allowed.get(t.id) ?? false, linked: linkedNames.get(t.id) ?? [] };
+      hotelAllowed: allowed.get(t.id) ?? false, preExit: forcedOf.get(t.id) ?? [], linked: linkedNames.get(t.id) ?? [] };
   });
 
   // Daily counts: now (NKERP) and after (others + this plan).
@@ -446,10 +533,20 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   const hotelMoves = planned.filter(p => p.hotel.length).sort((a, b) => b.tour.paxFaiz - a.tour.paxFaiz || a.tour.ref.localeCompare(b.tour.ref));
   const swaps = planned.filter(p => !p.hotel.length && p.changed);
   const unchanged = planned.filter(p => !p.hotel.length && !p.changed);
-  const matchedOffices = [...new Set(faizTours.filter(t => officeAllowed(t, words)).map(officeName))].sort();
-  if (words.length && !matchedOffices.length) notes.push(`No group arriving in the window is from an office matching "${settings.hotelOffices}".`);
-  else if ((settings.hotelPaxMin || settings.hotelPaxMax) && !faizTours.some(t => allowed.get(t.id))) {
-    notes.push(`No group arriving in the window from ${words.length ? 'these offices' : 'any office'} has ${sizeText(settings)}, so none can go to a hotel.`);
+  const matchedOffices = [...new Set(faizTours.filter(t => officeMode(t, settings, words) === 'exit').map(officeName))].sort();
+  const ruled = Object.keys(settings.officeRules).length > 0;
+  if (faizTours.length && !matchedOffices.length) {
+    notes.push(ruled || !words.length ? 'Every office in the window is set to swap only, so no group goes to a hotel except the pre-exits.'
+      : `No group arriving in the window is from an office matching "${settings.hotelOffices}".`);
+  } else if ((settings.hotelPaxMin || settings.hotelPaxMax) && !faizTours.some(t => allowed.get(t.id))) {
+    notes.push(`No group arriving in the window from ${words.length || ruled ? 'these offices' : 'any office'} has ${sizeText(settings)}, so none can go to a hotel.`);
+  }
+  for (const e of settings.preExits) {
+    if (faizTours.some(t => refMatches(t.ref, e.ref))) continue;
+    const other = snapshot.tours.find(t => refMatches(t.ref, e.ref));
+    notes.push(`Pre-exit ${e.ref}: ${!other ? 'no approved Tour ID in the last NKERP read matches it.'
+      : !inCohort.has(other.id) ? `${tourLabel(other.ref)} arrives ${fmtDay(tripStart(other))}, outside ${fmtDay(settings.from)}–${fmtDay(settings.to)}.`
+      : `${tourLabel(other.ref)} has no Faiz pax to move.`}`);
   }
   return {
     settings, collectedAt: snapshot.collectedAt, planned, hotelOnly, hotelMoves, swaps, unchanged, days,
@@ -481,11 +578,21 @@ const titleCase = (w: string) => (w.length <= 3 ? w.toUpperCase() : w[0].toUpper
 export function summaryLine(r: ReshuffleReport): string {
   if (!r.planned.length) return 'No approved Tour ID with Faiz pax arrives in this window.';
   const words = officeWords(r.settings.hotelOffices);
-  const from = words.filter(w => r.hotelMoves.some(p => officeAllowed(p.tour, [w]))).map(titleCase);
+  const chosen = r.hotelMoves.filter(p => !p.preExit.length);
+  const pre = r.hotelMoves.length - chosen.length;
+  // Name offices by the words that picked them, else by their own name (chosen office by office).
+  const from = [
+    ...words.filter(w => chosen.some(p => !r.settings.officeRules[officeKey(p.tour)] && officeAllowed(p.tour, [w]))).map(titleCase),
+    ...new Set(chosen.filter(p => r.settings.officeRules[officeKey(p.tour)] || !words.some(w => officeAllowed(p.tour, [w]))).map(p => officeName(p.tour))),
+  ];
   const pax = r.hotelMoves.reduce((n, p) => n + p.tour.paxFaiz, 0);
   const g = (n: number) => `${n} group${n === 1 ? '' : 's'}`;
+  // ", from Karachi" · ", pre-exited by Tour ID" · ": 1 pre-exited by Tour ID, 2 from Karachi and Mumbai"
+  const whence = !pre ? (from.length ? `, from ${joinWords(from)}` : '')
+    : !chosen.length ? `, ${pre === 1 ? '' : 'all '}pre-exited by Tour ID`
+    : `: ${pre} pre-exited by Tour ID, ${chosen.length}${from.length ? ` from ${joinWords(from)}` : ' more'}`;
   const parts = [
-    r.hotelMoves.length ? `${g(r.hotelMoves.length)} go${r.hotelMoves.length === 1 ? 'es' : ''} to hotel (${pax} pax)${from.length ? `, from ${joinWords(from)}` : ''}.` : 'No group needs a hotel.',
+    r.hotelMoves.length ? `${g(r.hotelMoves.length)} go${r.hotelMoves.length === 1 ? 'es' : ''} to hotel (${pax} pax)${whence}.` : 'No group needs a hotel.',
     !r.swaps.length ? '' : r.swaps.every(p => changeKind(p) === 'order')
       ? `${g(r.swaps.length)} swap${r.swaps.length === 1 ? 's' : ''} city order (still in Faiz).`
       : `${g(r.swaps.length)} ${r.swaps.length === 1 ? 'changes its' : 'change their'} city order or dates (still in Faiz).`,

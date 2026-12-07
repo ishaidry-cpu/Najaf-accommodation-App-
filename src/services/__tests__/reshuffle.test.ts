@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import * as XLSX from 'xlsx';
 import type { DayCell, Segment } from '../approvalPlanner';
 import {
-  changeKind, normalizeReshuffleSettings, officeAllowed, planReshuffle, presence, type ReshuffleSettings, type ReshuffleSnapshot,
-  type ReshuffleTour, sizeText, summaryLine,
+  changeKind, normalizeReshuffleSettings, officeAllowed, officeMode, planReshuffle, presence, refMatches, type ReshuffleSettings,
+  type ReshuffleSnapshot, type ReshuffleTour, sizeText, summaryLine,
 } from '../reshuffle';
 import { reshuffleWorkbook } from '../reshuffleExport';
 
@@ -202,4 +202,81 @@ test('settings are kept within sensible bounds', () => {
   assert.equal(s.limits.KARBALA, 390);
   assert.equal(s.hotelOffices, 'Karachi, UAE, Mumbai');
   assert.equal(normalizeReshuffleSettings({ from: '2026-12-01', to: '2027-12-01' }, '2026-11-25').to, '2027-03-31');
+});
+
+test('a pre-exited Tour ID goes to a hotel in the chosen city whatever its office, and the plan works around it', () => {
+  const a = tour({ office: 'Faiz E Husainy Karachi', pax: 8 });
+  const b = tour({ office: 'Faiz E Husainy Kenya', pax: 6 });
+  const c = tour({ office: 'Fayz E Husayni Trust Mumbai', pax: 5 });
+  // Kenya is not allowed a hotel by the words, and alone the plan would send Karachi or Mumbai.
+  const r = planReshuffle(snapshotOf([a, b, c]), settings({ preExits: [{ ref: b.ref.split('/').pop()!, cities: ['NAJAF'] }] }));
+  const pb = r.planned.find(p => p.tour.id === b.id)!;
+  assert.deepEqual(pb.hotel, ['NAJAF']);
+  assert.deepEqual(pb.preExit, ['NAJAF']);
+  assert.equal(pb.hotelAllowed, false);
+  assert.ok(r.hotelMoves.some(p => p.tour.id === b.id));
+  assert.ok(fits(r));
+  assert.match(summaryLine(r), /pre-exited by Tour ID/);
+  const book = reshuffleWorkbook(r);
+  const plan = XLSX.utils.sheet_to_json<string[]>(book.Sheets.Plan, { header: 1 });
+  assert.ok(plan.some(row => /Pre-exit: 2026\/\d+ \(Najaf\)/.test(String(row[0]))));
+  assert.ok(plan.some(row => row[0] === b.ref.replace('NKERP/TOUR/', '') && /\(pre-exit\)$/.test(String(row[7]))));
+
+  // Both cities, with hotels for both trips switched off: still both, as asked.
+  const both = planReshuffle(snapshotOf([a, b, c]), settings({ allowBothHotel: false, preExits: [{ ref: b.ref, cities: ['KARBALA', 'NAJAF'] }] }));
+  assert.deepEqual(both.planned.find(p => p.tour.id === b.id)!.hotel, ['KARBALA', 'NAJAF']);
+  assert.ok(both.planned.filter(p => p.tour.id !== b.id).every(p => p.hotel.length <= 1));
+
+  // Even when the limits need nobody in a hotel.
+  const roomy = planReshuffle(snapshotOf([a, b, c]), settings({ limits: { NAJAF: 100, KARBALA: 100 }, preExits: [{ ref: a.ref, cities: ['KARBALA'] }] }));
+  assert.deepEqual(roomy.hotelMoves.map(p => [p.tour.id, p.hotel]), [[a.id, ['KARBALA']]]);
+});
+
+test('a pre-exit that names no Tour ID in the window says so', () => {
+  const a = tour({ office: 'Faiz E Husainy Karachi', pax: 8 });
+  const late = tour({ office: 'Faiz E Husainy Kenya', pax: 6, arrivalAt: '2026-12-07T06:00:00', departureAt: '2026-12-09T06:00:00',
+    approved: [seg('KARBALA', '2026-12-07', '2026-12-08'), seg('NAJAF', '2026-12-08', '2026-12-09')] });
+  const r = planReshuffle(snapshotOf([a, late]), settings({ limits: { NAJAF: 100, KARBALA: 100 }, preExits: [{ ref: '9999', cities: ['NAJAF'] }, { ref: late.ref, cities: ['NAJAF'] }] }));
+  assert.equal(r.hotelMoves.length, 0);
+  assert.ok(r.notes.some(n => /^Pre-exit 9999: no approved Tour ID/.test(n)));
+  assert.ok(r.notes.some(n => /arrives 7 Dec, outside 1 Dec–5 Dec/.test(n)));
+});
+
+test('office by office: swap only keeps an office in Faiz, exit and swap lets any office go', () => {
+  const a = tour({ office: 'Faiz E Husainy Karachi', pax: 8 });
+  const b = tour({ office: 'Faiz E Husainy Kenya', pax: 6 });
+  const c = tour({ office: 'Fayz E Husayni Trust Mumbai', pax: 5 });
+  // Mumbai swap only, every other office exit and swap (Kenya too, though the words leave it out).
+  const rules = { 'fayz e husayni trust mumbai': 'swap', 'faiz e husainy karachi': 'exit', 'faiz e husainy kenya': 'exit' } as const;
+  const r = planReshuffle(snapshotOf([a, b, c]), settings({ officeRules: rules }));
+  assert.ok(!r.hotelMoves.some(p => p.tour.id === c.id));
+  assert.equal(r.planned.find(p => p.tour.id === c.id)!.hotelAllowed, false);
+  assert.equal(r.planned.find(p => p.tour.id === b.id)!.hotelAllowed, true);
+  assert.deepEqual(r.matchedOffices, ['Faiz E Husainy Karachi', 'Faiz E Husainy Kenya']);
+  assert.ok(fits(r));
+  // Kenya alone may exit: the hotel group is Kenya's.
+  const kenya = planReshuffle(snapshotOf([a, b, c]), settings({ officeRules: { 'faiz e husainy karachi': 'swap', 'fayz e husayni trust mumbai': 'swap', 'faiz e husainy kenya': 'exit' } }));
+  assert.deepEqual(kenya.hotelMoves.map(p => p.tour.id), [b.id]);
+  assert.match(summaryLine(kenya), /from Faiz E Husainy Kenya\./);
+  // Every office swap only: nobody goes to a hotel.
+  const none = planReshuffle(snapshotOf([a, b, c]), settings({ officeRules: { 'faiz e husainy karachi': 'swap', 'fayz e husayni trust mumbai': 'swap', 'faiz e husainy kenya': 'swap' } }));
+  assert.equal(none.hotelMoves.length, 0);
+  assert.ok(none.notes.some(n => /set to swap only/.test(n)));
+  // An office not set follows the words.
+  assert.equal(officeMode(a, settings({ officeRules: { 'faiz e husainy kenya': 'exit' } })), 'exit');
+  assert.equal(officeMode(b, settings()), 'swap');
+});
+
+test('pre-exits and office choices are kept within bounds', () => {
+  const s = normalizeReshuffleSettings({
+    officeRules: { '  Fayz  E Husayni Trust MUMBAI ': 'swap', Karachi: 'hotel', '': 'exit' },
+    preExits: [{ ref: ' 2026/3161 ', cities: ['NAJAF', 'BAGHDAD'] }, { ref: '3162', cities: [] }, { ref: 'NKERP/TOUR/2026/3161', cities: ['KARBALA'] }, 'x'],
+  }, '2026-11-25');
+  assert.deepEqual(s.officeRules, { 'fayz e husayni trust mumbai': 'swap' });
+  assert.deepEqual(s.preExits, [{ ref: 'NKERP/TOUR/2026/3161', cities: ['KARBALA'] }]);
+  assert.deepEqual(normalizeReshuffleSettings({ officeRules: ['exit'], preExits: 'x' }, '2026-11-25').officeRules, {});
+  assert.ok(refMatches('NKERP/TOUR/2026/3161', '3161'));
+  assert.ok(refMatches('NKERP/TOUR/2026/3161', '2026/3161'));
+  assert.ok(!refMatches('NKERP/TOUR/2026/13161', '3161'));
+  assert.ok(!refMatches('NKERP/TOUR/2026/3161', ''));
 });

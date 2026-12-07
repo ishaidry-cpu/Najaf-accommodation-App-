@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, Download, Hotel, Info, Loader2, RefreshCw, Shuffle, Wand2, X } from 'lucide-react';
-import { btn, card, chip, field, fieldLabel, PageHeader, panel } from './ui';
+import { AlertTriangle, ChevronDown, ChevronRight, Download, Hotel, Info, Loader2, Plus, RefreshCw, Shuffle, Wand2, X } from 'lucide-react';
+import { btn, btnSm, card, chip, field, fieldLabel, PageHeader, panel } from './ui';
 import { type City, fmtDay, todayBaghdad } from '../services/approvalPlanner';
 import {
-  CHANGE_LABEL, changeKind, cityDates, cityStay, defaultReshuffleSettings, normalizeReshuffleSettings, officeAllowed, officeName, officeWords,
-  type PlannedTour, planReshuffle, type ReshuffleReport, type ReshuffleSettings, type ReshuffleSnapshot, sizeAllowed, sizeText, staysText, summaryLine,
-  tourLabel, tripStart,
+  CHANGE_LABEL, changeKind, cityDates, cityStay, defaultReshuffleSettings, normalizeReshuffleSettings, officeKey, officeMode, type OfficeMode, officeName,
+  officeWords, type PlannedTour, planReshuffle, preExitText, refMatches, type ReshuffleReport, type ReshuffleSettings, type ReshuffleSnapshot,
+  type ReshuffleTour, sizeAllowed, sizeText, staysText, summaryLine, tourLabel, tripStart,
 } from '../services/reshuffle';
 import { loadReshuffle, refreshReshuffle, saveReshuffleSettings } from '../services/reshuffleApi';
 import { downloadReshuffleExcel } from '../services/reshuffleExport';
@@ -23,6 +23,24 @@ const tdR = 'px-3 py-2.5 align-top text-right tabular-nums';
 const sameSettings = (a: ReshuffleSettings, b: ReshuffleSettings) => JSON.stringify(a) === JSON.stringify(b);
 /** The read covers the settings' arrival window. */
 const covers = (snap: ReshuffleSnapshot, s: ReshuffleSettings) => Boolean(snap.window && snap.window.from <= s.from && snap.window.to >= s.to);
+
+/** Two or three buttons, one chosen. */
+function Segmented<T extends string>({ label, value, options, onChange }: {
+  label: string; value: T | null; options: { value: T; label: string }[]; onChange: (v: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="inline-flex h-8 shrink-0 items-center rounded-lg bg-stone-100 p-0.5">
+      {options.map(o => (
+        <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}
+          className={`inline-flex h-7 items-center rounded-md px-2.5 text-[13px] font-medium cursor-pointer whitespace-nowrap ${
+            value === o.value ? 'bg-white text-stone-950 shadow-xs' : 'text-stone-600 hover:text-stone-950'}`}>{o.label}</button>
+      ))}
+    </div>
+  );
+}
+const MODE_OPTIONS: { value: OfficeMode; label: string }[] = [{ value: 'exit', label: 'Exit and swap' }, { value: 'swap', label: 'Swap only' }];
+type PreCity = 'NAJAF' | 'KARBALA' | 'BOTH';
+const PRE_OPTIONS: { value: PreCity; label: string }[] = [{ value: 'NAJAF', label: 'Najaf' }, { value: 'KARBALA', label: 'Karbala' }, { value: 'BOTH', label: 'Both' }];
 
 const StayCell: React.FC<{ p: PlannedTour; city: City }> = ({ p, city }) => {
   const stay = cityStay(p, city);
@@ -62,7 +80,8 @@ function GroupTable({ rows, mode }: { rows: PlannedTour[]; mode: 'hotel' | 'swap
             const kind = changeKind(p);
             return (
               <tr key={p.tour.id} className={p.hotel.length ? 'bg-amber-50/40' : ''}>
-                <td className={`${td} font-medium tabular-nums whitespace-nowrap text-stone-950`}>{tourLabel(p.tour.ref)}</td>
+                <td className={`${td} font-medium tabular-nums whitespace-nowrap text-stone-950`}>{tourLabel(p.tour.ref)}
+                  {p.preExit.length > 0 && <span className="block mt-1"><span className={chip('brand')} title={`Pre-exited by Tour ID: hotel in ${preExitText(p.preExit)}`}>Pre-exit</span></span>}</td>
                 <td className={`${td} text-stone-800 min-w-[12rem]`}>{officeName(p.tour)}
                   {p.linked.length > 0 && <span className="block text-xs text-stone-500">Linked with {p.linked.join(', ')}</span>}</td>
                 <td className={`${tdR} font-semibold text-stone-950`}>{p.tour.paxFaiz}</td>
@@ -148,8 +167,10 @@ export const ReshuffleView: React.FC = () => {
     loadReshuffle().then(async state => {
       if (!alive.current) return;
       setSnapshot(state.snapshot);
-      setDraft(state.settings);
-      if (state.snapshot.collectedAt && covers(state.snapshot, state.settings)) await plan(state.snapshot, state.settings);
+      // Normalized here too, so settings saved by an older version (without newer fields) still open.
+      const saved = normalizeReshuffleSettings(state.settings, todayBaghdad());
+      setDraft(saved);
+      if (state.snapshot.collectedAt && covers(state.snapshot, saved)) await plan(state.snapshot, saved);
       else setBusy(null);
     }, e => { setError(e instanceof Error ? e.message : 'The reshuffle could not be loaded.'); setBusy(null); });
   }, [plan]);
@@ -181,19 +202,62 @@ export const ReshuffleView: React.FC = () => {
   const setLimit = (city: City, v: string) => setDraft(d => ({ ...d, limits: { ...d.limits, [city]: Number(v) } }));
   const stale = report && !sameSettings(report.settings, settings);
   const working = busy === 'reading' || busy === 'planning';
+  const ruled = Object.keys(settings.officeRules).length > 0;
   const matched = useMemo(() => {
     if (!snapshot) return [];
     const words = officeWords(settings.hotelOffices);
-    return [...new Set(snapshot.tours.filter(t => t.paxFaiz > 0 && officeAllowed(t, words)).map(officeName))].sort();
-  }, [snapshot, settings.hotelOffices]);
+    return [...new Set(snapshot.tours.filter(t => t.paxFaiz > 0 && officeMode(t, settings, words) === 'exit').map(officeName))].sort();
+  }, [snapshot, settings]);
+  /** Faiz groups in the last read arriving in the chosen dates. */
+  const windowTours = useMemo(() => (snapshot?.tours ?? []).filter(t => t.paxFaiz > 0 && tripStart(t) >= settings.from && tripStart(t) <= settings.to),
+    [snapshot, settings.from, settings.to]);
+  /** Offices with Faiz groups in the window, each with its exit-or-swap choice. */
+  const offices = useMemo(() => {
+    const words = officeWords(settings.hotelOffices);
+    const m = new Map<string, { key: string; name: string; groups: number; pax: number; mode: OfficeMode; own: boolean }>();
+    for (const t of windowTours) {
+      const k = officeKey(t);
+      const o = m.get(k) ?? { key: k, name: officeName(t), groups: 0, pax: 0, mode: officeMode(t, settings, words), own: k in settings.officeRules };
+      o.groups += 1;
+      o.pax += t.paxFaiz;
+      m.set(k, o);
+    }
+    return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [windowTours, settings]);
+  const setOffice = (k: string, mode: OfficeMode) => setDraft(d => ({ ...d, officeRules: { ...d.officeRules, [k]: mode } }));
+  const setEveryOffice = (mode: OfficeMode) =>
+    setDraft(d => ({ ...d, officeRules: { ...d.officeRules, ...Object.fromEntries(offices.map(o => [o.key, mode])) } }));
+  const exitCount = offices.filter(o => o.mode === 'exit').length;
+
+  const [preRef, setPreRef] = useState('');
+  const [preCity, setPreCity] = useState<PreCity>('NAJAF');
+  const addPreExit = () => {
+    const ref = preRef.trim();
+    if (!ref) return;
+    const cities: City[] = preCity === 'BOTH' ? ['KARBALA', 'NAJAF'] : [preCity];
+    setDraft(d => ({ ...d, preExits: [...d.preExits.filter(e => tourLabel(e.ref).toLowerCase() !== tourLabel(ref).toLowerCase()), { ref, cities }] }));
+    setPreRef('');
+  };
+  const removePreExit = (ref: string) => setDraft(d => ({ ...d, preExits: d.preExits.filter(e => e.ref !== ref) }));
+  /** What a pre-exit names in the last read: the tour, or why it does not apply. */
+  const preExitTour = (ref: string): { tour?: ReshuffleTour; problem?: string } => {
+    if (!snapshot?.collectedAt) return {};
+    const hits = snapshot.tours.filter(t => refMatches(t.ref, ref));
+    const t = hits.find(x => windowTours.includes(x)) ?? hits[0];
+    if (!t) return { problem: 'Not in the last NKERP read' };
+    if (t.paxFaiz <= 0) return { tour: t, problem: 'No Faiz pax: nothing to move' };
+    if (!windowTours.includes(t)) return { tour: t, problem: `Arrives ${fmtDay(tripStart(t))}, outside these dates` };
+    return { tour: t };
+  };
+
   /** Faiz groups arriving in the window from the allowed offices, and how many of them are the chosen size. */
   const sizeMatch = useMemo(() => {
     if (!snapshot) return null;
     const words = officeWords(settings.hotelOffices);
-    const fromOffices = snapshot.tours.filter(t => t.paxFaiz > 0 && officeAllowed(t, words) && tripStart(t) >= settings.from && tripStart(t) <= settings.to);
+    const fromOffices = windowTours.filter(t => officeMode(t, settings, words) === 'exit');
     const sized = fromOffices.filter(t => sizeAllowed(t, settings));
     return { offices: fromOffices.length, sized: sized.length, pax: sized.reduce((n, t) => n + t.paxFaiz, 0) };
-  }, [snapshot, settings]);
+  }, [snapshot, settings, windowTours]);
   const setPax = (k: 'hotelPaxMin' | 'hotelPaxMax', v: string) => set(k, Math.max(0, Math.round(Number(v)) || 0));
 
   const r = report;
@@ -248,11 +312,12 @@ export const ReshuffleView: React.FC = () => {
           <div className="sm:col-span-2">
             <label className="block"><span className={fieldLabel}>Offices that can go to a hotel</span>
               <input className={field} value={draft.hotelOffices} placeholder="Any office" onChange={e => set('hotelOffices', e.target.value)} /></label>
-            <p className="mt-1.5 text-[13px] text-stone-600">Words from the office name, separated by commas. Leave blank to let any office go to a hotel.</p>
+            <p className="mt-1.5 text-[13px] text-stone-600">Words from the office name, separated by commas. Leave blank to let any office go to a hotel.
+              {ruled && ' Offices you set one by one below follow that choice instead.'}</p>
             {snapshot?.collectedAt && (
               <p className="mt-1.5 text-[13px] text-stone-600">{matched.length
-                ? <>Matches: {matched.join(' · ')}</>
-                : <span className="text-amber-800">No approved group in the last read matches these words.</span>}</p>
+                ? <>Can go to a hotel: {matched.join(' · ')}</>
+                : <span className="text-amber-800">{ruled ? 'Every office is set to swap only.' : 'No approved group in the last read matches these words.'}</span>}</p>
             )}
           </div>
           <div className="sm:col-span-2">
@@ -273,6 +338,63 @@ export const ReshuffleView: React.FC = () => {
                   ? <>{sizeMatch.sized} of {sizeMatch.offices} group{sizeMatch.offices === 1 ? '' : 's'} from these offices arriving in these dates {sizeMatch.sized === 1 ? 'has' : 'have'} {sizeText(settings)} ({sizeMatch.pax} Faiz pax in all).</>
                   : <>None of the {sizeMatch.offices} group{sizeMatch.offices === 1 ? '' : 's'} from these offices arriving in these dates has {sizeText(settings)}.</>}</p>
             )}
+          </div>
+          <div className="sm:col-span-2 lg:col-span-4 grid gap-4 lg:grid-cols-2 items-start">
+            <div className={`${panel} p-4`}>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <h3 id="reshuffle-offices" className="text-sm font-semibold text-stone-950">Office by office</h3>
+                {offices.length > 0 && <span className="text-[13px] text-stone-600 tabular-nums">{exitCount} of {offices.length} exit and swap</span>}
+              </div>
+              <p className="mt-0.5 text-[13px] text-stone-600">Exit and swap: the office's groups may go to a hotel or swap city order. Swap only: they stay in Faiz and may only swap.</p>
+              {offices.length > 0 ? <>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button type="button" className={btnSm.secondary} onClick={() => setEveryOffice('exit')}>Every office: Exit and swap</button>
+                  <button type="button" className={btnSm.secondary} onClick={() => setEveryOffice('swap')}>Every office: Swap only</button>
+                  {ruled && <button type="button" className={btnSm.ghost} onClick={() => set('officeRules', {})}>Follow the words above</button>}
+                </div>
+                <ul aria-labelledby="reshuffle-offices" className="mt-3 max-h-80 overflow-y-auto rounded-lg bg-white ring-1 ring-inset ring-stone-200 divide-y divide-stone-100">
+                  {offices.map(o => (
+                    <li key={o.key} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2">
+                      <span className="min-w-0 text-sm text-stone-900">{o.name}
+                        <span className="block text-xs text-stone-500 tabular-nums">{o.groups} group{o.groups === 1 ? '' : 's'} · {o.pax} Faiz pax{!o.own && ' · from the words'}</span></span>
+                      <Segmented label={`${o.name}: exit and swap, or swap only`} value={o.mode} options={MODE_OPTIONS} onChange={v => setOffice(o.key, v)} />
+                    </li>
+                  ))}
+                </ul>
+              </> : <p className="mt-3 text-[13px] text-stone-600">{snapshot?.collectedAt ? 'No approved group with Faiz pax in the last read arrives in these dates.' : 'Generate the report once to list the offices arriving in these dates.'}</p>}
+            </div>
+            <div className={`${panel} p-4`}>
+              <h3 id="reshuffle-preexit" className="text-sm font-semibold text-stone-950">Pre-exit Tour IDs</h3>
+              <p className="mt-0.5 text-[13px] text-stone-600">Send a Tour ID to a hotel in Najaf, Karbala or both, whatever its office or size. The plan keeps it there and works everyone else around it.</p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input className={`${field} !w-40 tabular-nums`} list="reshuffle-tour-ids" value={preRef} placeholder="Tour ID, e.g. 3161" aria-label="Tour ID to pre-exit"
+                  onChange={e => setPreRef(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addPreExit(); } }} />
+                <datalist id="reshuffle-tour-ids">
+                  {windowTours.map(t => <option key={t.id} value={tourLabel(t.ref)}>{`${officeName(t)} · ${t.paxFaiz} Faiz pax · arrives ${fmtDay(tripStart(t))}`}</option>)}
+                </datalist>
+                <Segmented label="Pre-exit in" value={preCity} options={PRE_OPTIONS} onChange={setPreCity} />
+                <button type="button" className={btnSm.primary} onClick={addPreExit} disabled={!preRef.trim()}><Plus className="w-3.5 h-3.5" />Add</button>
+              </div>
+              {draft.preExits.length > 0 && (
+                <ul aria-labelledby="reshuffle-preexit" className="mt-3 rounded-lg bg-white ring-1 ring-inset ring-stone-200 divide-y divide-stone-100">
+                  {draft.preExits.map(e => {
+                    const { tour, problem } = preExitTour(e.ref);
+                    return (
+                      <li key={e.ref} className="flex items-center gap-3 pl-3 pr-1 py-1.5">
+                        <span className="min-w-0 flex-1 text-sm text-stone-900">
+                          <span className="font-medium tabular-nums">{tour ? tourLabel(tour.ref) : e.ref}</span>
+                          <span className={`ml-2 ${chip('brand')}`}><Hotel className="w-3 h-3" />{preExitText(e.cities)}</span>
+                          {(tour || problem) && <span className={`block text-xs tabular-nums ${problem ? 'text-amber-800' : 'text-stone-500'}`}>
+                            {[tour && `${officeName(tour)} · ${tour.paxFaiz} Faiz pax`, problem].filter(Boolean).join(' · ')}</span>}
+                        </span>
+                        <button type="button" className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-950 hover:bg-stone-200/70 cursor-pointer"
+                          onClick={() => removePreExit(e.ref)} aria-label={`Remove pre-exit ${e.ref}`}><X className="w-4 h-4" /></button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           </div>
           <div className="sm:col-span-2 lg:col-span-4 grid gap-3 lg:grid-cols-2">
             <label className="flex items-start gap-2.5 text-sm text-stone-800 cursor-pointer">
@@ -311,6 +433,7 @@ export const ReshuffleView: React.FC = () => {
               <h2 id="reshuffle-report" className="text-lg font-semibold text-stone-950 tabular-nums">Reshuffle: approved tours arriving {span}</h2>
               <span className={chip('neutral')}>Najaf {r.settings.limits.NAJAF} · Karbala {r.settings.limits.KARBALA}</span>
               {(r.settings.hotelPaxMin > 0 || r.settings.hotelPaxMax > 0) && <span className={chip('neutral')}>Hotel groups: {sizeText(r.settings)}</span>}
+              {r.settings.preExits.length > 0 && <span className={chip('brand')}>{r.settings.preExits.length} pre-exit{r.settings.preExits.length === 1 ? '' : 's'}</span>}
               {stale && <span className={chip('wait')}>Settings changed: generate again</span>}
             </div>
             <p className="mt-2 text-[15px] text-stone-800 max-w-[80ch]">{summaryLine(r)}</p>
