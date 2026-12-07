@@ -10,7 +10,7 @@ import {
 } from './ui';
 import {
   type Applicant, type ApprovalPlan, type ApprovalRecord, type ApprovalSettings, type ApprovalTour, approvalWarnings, CHANGE_CATEGORIES, chatTemplates, CITY_NAME, type City, cityNights,
-  fmtDay, fmtSegments, followUpMessage, fromSubvenueDates, inProposal, needsFollowUp, officeFollowUps, localDay, localTime, najafReport, type PaxSplit, planApprovals, reapprovalStatus,
+  fmtDay, fmtSegments, followUpMessage, fromSubvenueDates, inProposal, needsFollowUp, officeFollowUps, localDay, localTime, cityReport, type PaxSplit, planApprovals, reapprovalStatus,
   type Revision, type Segment, type SegmentSource, segmentProblems, type SubvenueDates, suggestion, toSubvenueDates, type TourPlan, tripEnd,
   tripStart,
 } from '../services/approvalPlanner';
@@ -21,7 +21,7 @@ import {
 import { ApprovalExportDialog } from './ApprovalExportDialog';
 import { awaitingApproval } from '../services/approvalExport';
 
-type Section = 'proposal' | 'reapproval' | 'awaiting' | 'pending' | 'approved' | 'capacity' | 'najaf' | 'remaining' | 'all';
+type Section = 'proposal' | 'reapproval' | 'awaiting' | 'pending' | 'approved' | 'capacity' | 'najaf' | 'karbala' | 'remaining' | 'all';
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: 'proposal', label: 'Ready to approve' },
@@ -31,6 +31,7 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: 'approved', label: 'Approved Tour IDs' },
   { id: 'capacity', label: 'Capacity' },
   { id: 'najaf', label: 'Najaf report' },
+  { id: 'karbala', label: 'Karbala report' },
   { id: 'remaining', label: 'Remaining tours' },
   { id: 'all', label: 'All Tour IDs' },
 ];
@@ -1553,8 +1554,10 @@ export const ApprovalsView: React.FC = () => {
 
       {section === 'capacity' && <CapacitySection plan={plan} />}
 
-      {section === 'najaf' && (
-        <Card title="Najaf-only daily report" right={<span className="text-[13px] text-stone-600">Faiz pax only · arrivals are the proposal's Najaf stays</span>}>
+      {(section === 'najaf' || section === 'karbala') && (() => {
+        const city: City = section === 'najaf' ? 'NAJAF' : 'KARBALA';
+        return (
+        <Card title={`${CITY_NAME[city]}-only daily report`} right={<span className="text-[13px] text-stone-600">Faiz pax only · arrivals are the proposal's {CITY_NAME[city]} stays</span>}>
           <div className="overflow-x-auto">
             <table className="min-w-full text-sm">
               <thead className={thead}><tr>
@@ -1563,7 +1566,7 @@ export const ApprovalsView: React.FC = () => {
                 <th className={`${th} !pl-6`}>Arriving <span className="font-normal text-stone-500">(Tour ID · Faiz pax · office)</span></th>
               </tr></thead>
               <tbody>
-                {najafReport(plan).map(r => (
+                {cityReport(plan, city).map(r => (
                   <tr key={r.date} className="border-t border-stone-200 align-top hover:bg-stone-50">
                     <td className="px-4 sm:px-5 py-2.5 whitespace-nowrap text-stone-800 tabular-nums">{fmtDay(r.date, true)}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums text-stone-600">{r.limit}</td>
@@ -1581,7 +1584,8 @@ export const ApprovalsView: React.FC = () => {
             </table>
           </div>
         </Card>
-      )}
+        );
+      })()}
 
       {section === 'remaining' && (
         <Card title="Remaining tours and suggested resolution" right={<><span className="text-[13px] text-stone-600">From the NKERP read {ago(state.snapshot.collectedAt)}</span>{searchBox}</>}>

@@ -44,14 +44,17 @@ export const SpecialGuestModal: React.FC<SpecialGuestModalProps> = ({
   const targetFam = (targetReservation.family || '').trim().toLowerCase();
   const targetTour = (targetReservation.tourRefNo || targetReservation.tourId || '').trim().toLowerCase();
 
-  // Family members matching this guest's Tour + Family
+  // Family members matching this guest's Tour + Family. A zair with no family code is a family of one: the other
+  // zaereen without a code are not their family.
+  const inFamily = (r: Reservation) =>
+    targetFam
+      ? (r.family || '').trim().toLowerCase() === targetFam &&
+        (!targetTour || (r.tourRefNo || r.tourId || '').trim().toLowerCase() === targetTour)
+      : r.id === targetReservation.id;
   const familyMembers = useMemo(() => {
-    return allReservations.filter((r) => {
-      const matchFam = (r.family || '').trim().toLowerCase() === targetFam;
-      const matchTour = !targetTour || (r.tourRefNo || r.tourId || '').trim().toLowerCase() === targetTour;
-      return matchFam && matchTour;
-    });
-  }, [allReservations, targetFam, targetTour]);
+    return allReservations.filter(inFamily);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allReservations, targetFam, targetTour, targetReservation.id]);
 
   // Tour members matching this guest's Tour Reference
   const tourMembers = useMemo(() => {
@@ -81,9 +84,7 @@ export const SpecialGuestModal: React.FC<SpecialGuestModalProps> = ({
       }
     } else if (scope === 'family') {
       const updatedList = allReservations.map((r) => {
-        const famMatch = (r.family || '').trim().toLowerCase() === targetFam;
-        const tourMatch = !targetTour || (r.tourRefNo || r.tourId || '').trim().toLowerCase() === targetTour;
-        if (famMatch && tourMatch) {
+        if (inFamily(r)) {
           return {
             ...r,
             isSpecialGuest: isStarred,
@@ -98,7 +99,7 @@ export const SpecialGuestModal: React.FC<SpecialGuestModalProps> = ({
         onBatchUpdateReservations(updatedList);
       } else {
         updatedList.forEach((r) => {
-          if ((r.family || '').trim().toLowerCase() === targetFam) {
+          if (inFamily(r)) {
             onUpdateReservation(r);
           }
         });

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   type ApprovalSnapshot, type ApprovalTour, approvalPayload, compareWithOriginal, DEFAULT_APPROVAL_SETTINGS, dustbinVisible,
-  followUpMessage, fromSubvenueDates, latestPlanSet, needsFollowUp, officeFollowUps, najafReport, normalizeApprovalSettings, planApprovals, readChat, splitInOrder,
+  followUpMessage, fromSubvenueDates, latestPlanSet, needsFollowUp, officeFollowUps, karbalaReport, najafReport, normalizeApprovalSettings, planApprovals, readChat, splitInOrder,
   submissionState, suggestion, toSubvenueDates, approvalWarnings, chatTemplates, ITINERARY_MISSING, ITINERARY_UNKNOWN,
   applicantsMustMatch, reopenPayload, relayNights,
 } from '../approvalPlanner';
@@ -198,6 +198,15 @@ describe('planning', () => {
     const plan = planApprovals(snap([a]), {}, settings(), TODAY);
     const row = najafReport(plan).find(r => r.date === '2026-12-10')!;
     assert.deepEqual(row.arrivals.map(x => x.pax), [6]);
+    assert.equal(karbalaReport(plan).find(r => r.date === '2026-12-10')!.arrivals.length, 0);
+  });
+  it('lists proposal Karbala arrivals with Faiz pax only, against the Karbala limit', () => {
+    const a = tour({ paxFaiz: 6, paxHotel: 2, paxTotal: 8, messages: [msg('Karbala first')] });
+    const plan = planApprovals(snap([a]), {}, settings(), TODAY);
+    const row = karbalaReport(plan).find(r => r.date === '2026-12-10')!;
+    assert.deepEqual(row.arrivals.map(x => x.pax), [6]);
+    assert.equal(row.limit, plan.settings.limits.KARBALA);
+    assert.equal(najafReport(plan).find(r => r.date === '2026-12-10')!.arrivals.length, 0);
   });
 });
 

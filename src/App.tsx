@@ -655,7 +655,7 @@ export default function App() {
             toRoom: roomNumber,
             toBuilding: building,
             changedAt: now,
-            reason: forceReason || `Family ${family} batch reallocation`,
+            reason: forceReason || (family ? `Family ${family} batch reallocation` : 'Batch reallocation'),
           });
         }
 
@@ -672,10 +672,16 @@ export default function App() {
     });
 
     handleBatchUpdateReservations(updated);
+    // Zaereen with no family code are allotted by name: there is no family number to speak of.
+    const whom = family
+      ? `all ${matches.length} members of Family "${family}"`
+      : matches.length === 1
+      ? matches[0].applicantName
+      : `${matches.length} zaereen (no family code)`;
     showToast(
       roomNumber
-        ? `Allotted ${building} Room ${roomNumber} to all ${matches.length} members of Family "${family}" (${tourRefNo || 'all tours'})!`
-        : `Cleared room allotment for Family "${family}" (${matches.length} members)`
+        ? `Allotted ${building} Room ${roomNumber} to ${whom} (${tourRefNo || 'all tours'})!`
+        : `Cleared room allotment for ${family ? `Family "${family}" (${matches.length} members)` : whom}`
     );
   };
 
@@ -693,7 +699,9 @@ export default function App() {
     const chosen = memberIds?.length ? new Set(memberIds) : null;
 
     // The room pop-up names the exact members (the family on this trip, or a household grouped by HOF ID).
-    const matches = chosen ? reservations.filter((r) => chosen.has(r.id)) : reservations.filter((r) => {
+    // Without member IDs a family is found by its family code. Zaereen with no family code are never gathered as
+    // one "family" this way: the caller names them by ID.
+    const matches = chosen ? reservations.filter((r) => chosen.has(r.id)) : !safeFam ? [] : reservations.filter((r) => {
       const rFam = String(r.family || '').trim().toLowerCase();
       const rTour = String(r.tourRefNo || r.tourId || '').trim().toLowerCase();
       const matchFamily = rFam === safeFam;
@@ -702,7 +710,12 @@ export default function App() {
     });
 
     if (matches.length === 0) {
-      showToast(`No zaereen found for Family "${family}"${tourRefNo ? ` in Tour "${tourRefNo}"` : ''}`, 'error');
+      showToast(
+        family
+          ? `No zaereen found for Family "${family}"${tourRefNo ? ` in Tour "${tourRefNo}"` : ''}`
+          : 'Choose the zaereen to allot: this zair has no family code, so allot them on their own.',
+        'error'
+      );
       return;
     }
 
@@ -720,7 +733,7 @@ export default function App() {
       : `${matches.length} pax`;
     const warnings = manualWarnings(matches, building, roomNumber);
     confirmManualAllot('family-allot', [{ members: matches, building, roomNumber, warnings, fromRoom: roomLabel(matches[0]) }],
-      `Family ${family} · ${paxSummary}${tourRefNo ? ` · ${tourRefNo}` : ''}`,
+      `${family ? `Family ${family}` : matches.length === 1 ? matches[0].applicantName : `${matches[0].applicantName} and ${matches.length - 1} more (no family code)`} · ${paxSummary}${tourRefNo ? ` · ${tourRefNo}` : ''}`,
       (note) => executeBatchFamilyAllot(tourRefNo, family, building, roomNumber, matches, matchIds, note));
   };
 

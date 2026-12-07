@@ -29,10 +29,12 @@ import {
   getDistinctBuildings,
   countEffectivePax
 } from '../services/storage';
-import { checkTurnoverTimingConflict } from '../utils/turnoverTiming';
+import { checkTurnoverTimingConflict, parseTimeToMinutes } from '../utils/turnoverTiming';
 import { formatDay, segBtn, segTrack } from './RoomSpecFields';
 import { btn, btnSm, card, chip, field, fieldLabel, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel } from './ui';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { RoomDepartures, arrivalTimeOf, departureTimeOf, formatStay, shortTour, sortByDeparture } from './RoomDepartures';
+import { TravelDetails } from './TravelDetails';
 
 /** Toolbar controls grow to a full 40px touch target on phones. */
 const tap = 'max-sm:h-10';
@@ -230,6 +232,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
       currentOccupants: Reservation[];
       nextDepartureDate: string | null;
       nextDepartureZaer: string | null;
+      nextDepartureTime: string | null;
       vacantFromText: string;
       hasUpcomingDepartureInRange: boolean;
       allDeparturesInDates: { date: string; reservation: Reservation }[];
@@ -255,12 +258,14 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
 
       const isCurrentlyVacant = todayBookings.length === 0;
 
-      // Find future or today departures
-      const futureOrTodayDeps = roomBookings
-        .filter((r) => (r.departureDate || '').slice(0, 10) >= todayStr)
-        .sort((a, b) => (a.departureDate || '').localeCompare(b.departureDate || ''));
-
-      const nextDep = futureOrTodayDeps[0] || null;
+      // The room is vacant once the last of today's occupants has left: the same departure the Overview's
+      // Buildings board shows for the room (latest date, then latest time on that date).
+      const nextDep =
+        [...todayBookings].sort(
+          (a, b) =>
+            (b.departureDate || '').slice(0, 10).localeCompare((a.departureDate || '').slice(0, 10)) ||
+            parseTimeToMinutes(departureTimeOf(b)) - parseTimeToMinutes(departureTimeOf(a))
+        )[0] || null;
 
       // Departures falling inside the current visible timeline range
       const visibleDepartures = roomBookings
@@ -288,6 +293,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
         currentOccupants: todayBookings,
         nextDepartureDate: nextDep ? (nextDep.departureDate || '').slice(0, 10) : null,
         nextDepartureZaer: nextDep ? nextDep.applicantName : null,
+        nextDepartureTime: nextDep ? departureTimeOf(nextDep) : null,
         vacantFromText,
         hasUpcomingDepartureInRange: visibleDepartures.length > 0,
         allDeparturesInDates: visibleDepartures,
@@ -954,9 +960,14 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                     {/* Sticky Room Identity Column */}
                     <td className="sticky left-0 z-20 bg-white group-hover/row:bg-stone-50 px-2.5 sm:px-3 py-1.5 border-b border-r border-stone-200">
                       <div className="flex items-baseline gap-1.5">
-                        <span className="text-sm font-semibold text-stone-950 tabular-nums">
+                        <button
+                          type="button"
+                          onClick={() => setInspectedRoomTimeline(room)}
+                          className="text-sm font-semibold text-stone-950 tabular-nums hover:underline cursor-pointer max-sm:-my-2 max-sm:py-2"
+                          title={`${room.building} ${room.roomNumber}: see who is in the room and when they depart`}
+                        >
                           {room.roomNumber}
-                        </span>
+                        </button>
                         <span className="text-xs text-stone-600 truncate">
                           {room.building}
                         </span>
@@ -992,7 +1003,11 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                               : vacInfo?.vacantFromText || 'Occupied'}
                           </div>
                           {vacInfo?.nextDepartureZaer && (
-                            <div className="text-xs text-stone-500 truncate" title={`Current occupant: ${vacInfo.nextDepartureZaer}`}>
+                            <div
+                              className="text-xs text-stone-500 truncate tabular-nums"
+                              title={`Last to leave: ${vacInfo.nextDepartureZaer}, ${formatStay(vacInfo.nextDepartureDate, vacInfo.nextDepartureTime)}`}
+                            >
+                              {vacInfo.nextDepartureTime ? `${vacInfo.nextDepartureTime} · ` : ''}
                               {vacInfo.nextDepartureZaer}
                             </div>
                           )}
@@ -1023,7 +1038,9 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
 
                       // Check arrivals and departures on this specific date
                       const arrivingGuests = dayBookings.filter((r) => (r.arrivalDate || '').slice(0, 10) === dateStr);
-                      const departingGuests = dayBookings.filter((r) => (r.departureDate || '').slice(0, 10) === dateStr);
+                      const departingGuests = dayBookings
+                        .filter((r) => (r.departureDate || '').slice(0, 10) === dateStr)
+                        .sort((a, b) => parseTimeToMinutes(departureTimeOf(b)) - parseTimeToMinutes(departureTimeOf(a)));
 
                       const isDepartureDay = departingGuests.length > 0;
                       const isArrivalDay = arrivingGuests.length > 0;
@@ -1056,9 +1073,9 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                         const arr = arrivingGuests[0];
                         const timing = checkTurnoverTimingConflict(
                           dep.departureDate,
-                          dep.departureTime || dep.rawDepartureStr,
+                          departureTimeOf(dep),
                           arr.arrivalDate,
-                          arr.arrivalTime || arr.rawArrivalStr,
+                          arrivalTimeOf(arr),
                           dep.applicantName,
                           arr.applicantName
                         );
@@ -1101,13 +1118,13 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                       // DEPARTURE DAY (The room is freeing up on this day!)
                       if (isDepartureDay) {
                         const dep = departingGuests[0];
-                        const depTime = dep.departureTime || SUBVENUE_DEPARTURE_TIME;
+                        const depTime = departureTimeOf(dep);
                         return (
                           <td
                             key={dateStr}
                             onClick={() => setHoveredReservation(dep)}
                             className={`group/cell ${tdBase} cursor-pointer`}
-                            title={`Departing on ${dateStr} at ${depTime}: ${dep.applicantName} (${dep.family || 'Fam'}). Room becomes vacant after checkout!`}
+                            title={`Departing ${formatStay(dateStr, depTime)}: ${dep.applicantName}${dep.family ? ` (Family ${dep.family})` : ''}${departingGuests.length > 1 ? ` and ${departingGuests.length - 1} more` : ''}. The room frees up after checkout.`}
                           >
                             <div className={`${cellBase} ${cellHover} ${cellTone.out}`}>
                               <div className="flex items-center justify-center gap-1 max-w-full text-xs font-medium">
@@ -1130,7 +1147,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                             key={dateStr}
                             onClick={() => setHoveredReservation(arr)}
                             className={`group/cell ${tdBase} cursor-pointer`}
-                            title={`Arriving on ${dateStr}: ${arr.applicantName} (${arr.family || 'Fam'}). Stay until ${arr.departureDate}.`}
+                            title={`Arriving ${formatStay(dateStr, arrivalTimeOf(arr))}: ${arr.applicantName}${arr.family ? ` (Family ${arr.family})` : ''}. Stays until ${formatStay(arr.departureDate, departureTimeOf(arr))}.`}
                           >
                             <div className={`${cellBase} ${cellHover} ${cellTone.in}`}>
                               <div className="flex items-center justify-center gap-1 max-w-full text-xs font-medium">
@@ -1152,7 +1169,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                           key={dateStr}
                           onClick={() => setHoveredReservation(primaryOccupant)}
                           className={`group/cell ${tdBase} cursor-pointer`}
-                          title={`Occupied by ${primaryOccupant.applicantName} (${primaryOccupant.family}). Departure on ${primaryOccupant.departureDate}.`}
+                          title={`Occupied by ${primaryOccupant.applicantName}${primaryOccupant.family ? ` (Family ${primaryOccupant.family})` : ''}. Departure ${formatStay(primaryOccupant.departureDate, departureTimeOf(primaryOccupant))}.`}
                         >
                           <div className={`${cellBase} ${cellHover} ${cellTone.occupied}`}>
                             <span className="text-xs font-medium truncate max-w-full">
@@ -1225,13 +1242,11 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                     Arrival
                   </dt>
                   <dd className="mt-0.5 text-sm font-medium text-stone-900 tabular-nums">
-                    {formatDay(hoveredReservation.arrivalDate)}, {hoveredReservation.arrivalTime || SUBVENUE_ARRIVAL_TIME}
+                    {formatStay(hoveredReservation.arrivalDate, arrivalTimeOf(hoveredReservation))}
                   </dd>
-                  {hoveredReservation.rawArrivalStr && (
-                    <dd className="text-xs text-stone-500 break-words">
-                      Raw: {hoveredReservation.rawArrivalStr}
-                    </dd>
-                  )}
+                  <dd className="text-[13px]">
+                    <TravelDetails legs={hoveredReservation.arrivalTravel} date={hoveredReservation.arrivalDate} direction="arrival" flush />
+                  </dd>
                 </div>
 
                 <div className="min-w-0">
@@ -1239,14 +1254,12 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                     <LogOut className="w-3.5 h-3.5 text-amber-600" />
                     Departure
                   </dt>
-                  <dd className="mt-0.5 text-sm font-medium text-stone-900 tabular-nums">
-                    {formatDay(hoveredReservation.departureDate)}, {hoveredReservation.departureTime || SUBVENUE_DEPARTURE_TIME}
+                  <dd className="mt-0.5 text-sm font-semibold text-stone-950 tabular-nums">
+                    {formatStay(hoveredReservation.departureDate, departureTimeOf(hoveredReservation))}
                   </dd>
-                  {hoveredReservation.rawDepartureStr && (
-                    <dd className="text-xs text-stone-500 break-words">
-                      Raw: {hoveredReservation.rawDepartureStr}
-                    </dd>
-                  )}
+                  <dd className="text-[13px]">
+                    <TravelDetails legs={hoveredReservation.departureTravel} date={hoveredReservation.departureDate} direction="departure" flush />
+                  </dd>
                 </div>
               </dl>
 
@@ -1473,6 +1486,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                   <h4 className="text-[15px] font-semibold text-stone-950">
                     Scheduled stays and departures
                   </h4>
+{!isReadOnly && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1485,47 +1499,64 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                     <Plus className="w-4 h-4" />
                     Book this room directly
                   </button>
+                  )}
                 </div>
                 {(() => {
-                  const bList = reservations.filter(
-                    (r) =>
-                      (r.building || '').toLowerCase() === inspectedRoomTimeline.building.toLowerCase() &&
-                      (r.roomNumber || '').toLowerCase() === inspectedRoomTimeline.roomNumber.toLowerCase()
+                  // Stays still to come or under way, by departure: the same list the Overview shows for the room.
+                  const bList = sortByDeparture(
+                    reservations.filter(
+                      (r) =>
+                        (r.building || '').toLowerCase() === inspectedRoomTimeline.building.toLowerCase() &&
+                        (r.roomNumber || '').toLowerCase() === inspectedRoomTimeline.roomNumber.toLowerCase() &&
+                        (r.roomNumber || '') !== '' &&
+                        (r.departureDate || '').slice(0, 10) >= todayStr
+                    )
                   );
 
                   if (bList.length === 0) {
                     return (
                       <p className="mt-3 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-                        This room is currently completely vacant and has no reservations scheduled.
+                        This room is vacant and has no stays booked from today on.
                       </p>
                     );
                   }
 
                   return (
-                    <ul className="mt-2 divide-y divide-stone-200">
-                      {bList.map((res) => (
-                        <li key={res.id} className="py-2.5 flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold text-stone-900">
-                              {res.applicantName} <span className="font-normal text-stone-500 tabular-nums">({res.itsId})</span>
+                    <>
+                      <RoomDepartures occupants={bList} selectedDate={todayStr} isToday />
+                      <ul className="mt-3 divide-y divide-stone-200 border-y border-stone-200">
+                        {bList.map((res) => (
+                          <li key={res.id} className="py-2.5">
+                            <div className="text-sm font-medium text-stone-950">
+                              {res.applicantName}
+                              <span className="font-normal text-stone-500 tabular-nums"> · ITS {res.itsId}</span>
                             </div>
-                            <div className="text-[13px] text-stone-600">
-                              Fam {res.family} · Tour {res.tourRefNo}
+                            <div className="mt-0.5 text-[13px] text-stone-600 tabular-nums">
+                              {res.family ? `Family ${res.family} · ` : ''}Tour {shortTour(res.tourRefNo || res.tourId) || '—'}
+                              {res.officeName ? ` · ${res.officeName}` : ''}
                             </div>
-                          </div>
-
-                          <div className="sm:text-right shrink-0 tabular-nums">
-                            <div className="inline-flex items-center gap-1 text-[13px] font-medium text-amber-800">
-                              <LogOut className="w-3.5 h-3.5" />
-                              <span>Vacating {formatDay(res.departureDate)}, {res.departureTime || SUBVENUE_DEPARTURE_TIME}</span>
-                            </div>
-                            <div className="text-xs text-stone-500">
-                              Stay: {formatDay(res.arrivalDate)}, {res.arrivalTime || SUBVENUE_ARRIVAL_TIME} → {formatDay(res.departureDate)}, {res.departureTime || SUBVENUE_DEPARTURE_TIME}
-                            </div>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
+                            <dl className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[13px] leading-snug">
+                              <div className="min-w-0">
+                                <dt className="text-xs text-stone-500">Arrival</dt>
+                                <dd className="text-stone-800 tabular-nums">{formatStay(res.arrivalDate, arrivalTimeOf(res))}</dd>
+                              </div>
+                              <div className="min-w-0">
+                                <dt className="flex items-center gap-1.5 text-xs text-stone-500">
+                                  Departure
+                                  {(res.departureDate || '').slice(0, 10) === todayStr && <span className={chip('wait')}>Leaving today</span>}
+                                </dt>
+                                <dd className="font-semibold text-stone-950 tabular-nums">
+                                  {formatStay(res.departureDate, departureTimeOf(res))}
+                                  <span className="font-normal">
+                                    <TravelDetails legs={res.departureTravel} date={res.departureDate} direction="departure" flush />
+                                  </span>
+                                </dd>
+                              </div>
+                            </dl>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   );
                 })()}
               </div>

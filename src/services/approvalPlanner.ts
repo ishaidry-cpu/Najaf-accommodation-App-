@@ -1533,23 +1533,30 @@ export function latestPlanSet(rows: Record<string, any>[]): Segment[] {
 /** Tours in the approval proposal: planned, fitting, nothing left to resolve. */
 export const inProposal = (p: TourPlan) => p.recommendation === 'approve' || p.recommendation === 'review-changes';
 
-export interface NajafReportRow {
+export interface CityReportRow {
   date: string; limit: number; present: number; expected: number; headroom: number; arrivingPax: number;
   arrivals: { id: number; ref: string; pax: number; office: string }[];
 }
-/** Najaf-only daily report: projected Faiz occupancy and the proposal's Najaf arrivals (Faiz pax only). */
-export function najafReport(plan: ApprovalPlan, include: (p: TourPlan) => boolean = inProposal): NajafReportRow[] {
+export type NajafReportRow = CityReportRow;
+/** One city's daily report: projected Faiz occupancy and the proposal's arrivals in that city (Faiz pax only). */
+export function cityReport(plan: ApprovalPlan, city: City, include: (p: TourPlan) => boolean = inProposal): CityReportRow[] {
   return plan.days.map(date => {
-    const row = plan.capacity.find(c => c.date === date && c.city === 'NAJAF');
+    const row = plan.capacity.find(c => c.date === date && c.city === city);
     const present = row?.present ?? 0;
     const expected = row?.expected ?? present;
     const arrivals = plan.plans.filter(p => include(p) && p.tour.paxFaiz > 0)
-      .filter(p => p.segments.some(s => s.city === 'NAJAF' && s.start === date))
+      .filter(p => p.segments.some(s => s.city === city && s.start === date))
       .map(p => ({ id: p.tour.id, ref: p.tour.ref, pax: p.tour.paxFaiz, office: p.tour.office }));
-    const limit = row?.limit ?? plan.settings.limits.NAJAF;
+    const limit = row?.limit ?? plan.settings.limits[city];
     return { date, limit, present, expected, headroom: limit - expected, arrivingPax: arrivals.reduce((s, a) => s + a.pax, 0), arrivals };
   });
 }
+/** Najaf-only daily report: projected Faiz occupancy and the proposal's Najaf arrivals (Faiz pax only). */
+export const najafReport = (plan: ApprovalPlan, include: (p: TourPlan) => boolean = inProposal): CityReportRow[] =>
+  cityReport(plan, 'NAJAF', include);
+/** Karbala-only daily report: projected Faiz occupancy and the proposal's Karbala arrivals (Faiz pax only). */
+export const karbalaReport = (plan: ApprovalPlan, include: (p: TourPlan) => boolean = inProposal): CityReportRow[] =>
+  cityReport(plan, 'KARBALA', include);
 
 /** The issue and a practical next step for a Tour ID that is not in the proposal. */
 export function suggestion(p: TourPlan, plan?: ApprovalPlan): { issue: string; next: string } {
