@@ -86,8 +86,19 @@ import { availabilityWarnings, checkManualRoomRules, normalizeRules, type Planne
 import { loadAccommodation, saveChanges, fetchBackendStatus, pullNkerp, recordOverrides, resetBackendRooms, saveBackendSettings, type OverrideRecord, type PullStatus } from './services/api';
 import { OverridePrompt, OverrideLogPanel, type OverrideMove } from './components/OverridePrompt';
 import { exportRoomAllocation } from './services/excelService';
-/** The Reshuffle tab carries its own optimiser: it loads only when the tab is opened. */
-const ReshuffleView = lazy(() => import('./components/ReshuffleView').then(m => ({ default: m.ReshuffleView })));
+/**
+ * The Reshuffle tab carries its own optimiser: it loads only when the tab is opened. A page left open across a
+ * deploy asks for a file the new build no longer has; it then offers a reload instead of failing.
+ */
+const ReshuffleView = lazy(() => import('./components/ReshuffleView').then(m => ({ default: m.ReshuffleView }), () => ({
+  default: () => (
+    <div className="rounded-2xl border border-stone-200 bg-white shadow-xs p-8 text-center">
+      <p className="text-sm text-stone-700">The app was updated since this page opened. Reload to open Reshuffle.</p>
+      <button type="button" onClick={() => window.location.reload()}
+        className="mt-3 inline-flex items-center justify-center h-10 px-4 rounded-lg text-sm font-semibold bg-brand-700 hover:bg-brand-600 text-white shadow-sm cursor-pointer">Reload</button>
+    </div>
+  ),
+})));
 
 export default function App() {
   // Navigation tabs: dashboard | reservations | upgrades | rooms
