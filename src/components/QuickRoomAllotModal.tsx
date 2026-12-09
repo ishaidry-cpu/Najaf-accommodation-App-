@@ -419,7 +419,7 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
                     <span className="font-semibold text-stone-950">{m.applicantName}</span>
                     {isInfant(m) && <span className="text-xs text-stone-500"> · infant, no bed</span>}
                     {!familyMode && m.itsId && (
-                      <span className="block text-xs text-stone-500 tabular-nums">ITS {m.itsId}</span>
+                      <span className="block text-xs text-stone-500 tabular-nums">{m.itsId ? `ITS ${m.itsId}` : 'No ITS'}</span>
                     )}
                   </li>
                 ))}

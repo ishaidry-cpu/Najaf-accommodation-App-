@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { NkerpClient } from './nkerp-sync/nkerpClient.js';
 import { credentialStatus, MissingCredentials } from './nkerp-sync/credentials.js';
-import { norm, familyNo } from './nkerp-sync/util.js';
+import { norm, familyNo, personKey } from './nkerp-sync/util.js';
 import { dispatch, json, type HandlerDeps } from './nkerp-sync/handlers.js';
 import { photoIndex, photoResponse } from './nkerp-photos.js';
 import { createPull, explainTour, removalKey, type HiddenStay, type StoredReservation } from './nkerp-pull.js';
@@ -119,7 +119,8 @@ export function accommodationApi(onChange: () => void = () => {}) {
     depsFactory: (apply,progress,signal) => ({
       nkerp: new NkerpClient({ allowWrite: apply, signal }),
       readSheet: async () => (guests() as StoredReservation[]).filter(r => !r.allocationObservedOnly).map((r,i) => ({
-        row: i+1, its: norm(r.itsId), name:r.applicantName, family:familyNo(r.family), ref:norm(r.tourRefNo),
+        // A zair without an ITS is matched to NKERP by name.
+        row: i+1, its: personKey(r.itsId, r.applicantName), name:r.applicantName, family:familyNo(r.family), ref:norm(r.tourRefNo),
         building:norm(r.building), room:norm(r.roomNumber), arrival:r.arrivalDate || null, arrival_text:r.rawArrivalStr || r.arrivalDate,
       })),
       history: localHistory, progress, signal, concurrency:6,

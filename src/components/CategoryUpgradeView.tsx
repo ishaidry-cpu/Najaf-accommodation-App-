@@ -706,7 +706,7 @@ export const CategoryUpgradeView: React.FC<CategoryUpgradeViewProps> = ({
                     <div className="min-w-0">
                       <h3 className="text-[15px] font-semibold leading-snug text-stone-950">{res.applicantName}</h3>
                       <p className="mt-0.5 text-[13px] text-stone-600 tabular-nums">
-                        ITS <span className="font-semibold text-stone-900">{res.itsId}</span> · {res.age} {res.gender === 'Female' ? 'F' : 'M'} · Family {res.family}
+                        {res.itsId ? <>ITS <span className="font-semibold text-stone-900">{res.itsId}</span></> : 'No ITS'} · {res.age} {res.gender === 'Female' ? 'F' : 'M'} · Family {res.family}
                       </p>
                     </div>
                     <p className="shrink-0 text-sm text-right tabular-nums">
@@ -781,7 +781,7 @@ export const CategoryUpgradeView: React.FC<CategoryUpgradeViewProps> = ({
               {filteredAndSortedRequests.length > 0 ? (
                 filteredAndSortedRequests.map((res) => (
                   <tr key={res.id} className="hover:bg-stone-50 transition align-top">
-                    <td className="py-3 pl-5 pr-3 font-bold text-stone-950 tabular-nums whitespace-nowrap">{res.itsId}</td>
+                    <td className="py-3 pl-5 pr-3 font-bold text-stone-950 tabular-nums whitespace-nowrap">{res.itsId || 'No ITS'}</td>
 
                     <td className="py-3 px-3 min-w-[11rem]">
                       <div className="font-semibold leading-snug text-stone-950 break-words">{res.applicantName}</div>

@@ -1529,7 +1529,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                           <li key={res.id} className="py-2.5">
                             <div className="text-sm font-medium text-stone-950">
                               {res.applicantName}
-                              <span className="font-normal text-stone-500 tabular-nums"> · ITS {res.itsId}</span>
+                              <span className="font-normal text-stone-500 tabular-nums"> · {res.itsId ? `ITS ${res.itsId}` : 'No ITS'}</span>
                             </div>
                             <div className="mt-0.5 text-[13px] text-stone-600 tabular-nums">
                               {res.family ? `Family ${res.family} · ` : ''}Tour {shortTour(res.tourRefNo || res.tourId) || '—'}

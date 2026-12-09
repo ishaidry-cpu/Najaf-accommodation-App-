@@ -6,7 +6,7 @@ import { nkerpLogin } from './nkerp-sync/credentials.js';
 import { NkerpClient } from './nkerp-sync/nkerpClient.js';
 import { NkerpEmailClient } from './nkerp-sync/emails.js';
 import { peopleOnTour } from './nkerp-sync/planner.js';
-import { addDays, day, norm, parseArrival, todayIn } from './nkerp-sync/util.js';
+import { addDays, cleanIts, day, NAME_KEY, norm, parseArrival, personKey, todayIn } from './nkerp-sync/util.js';
 import type { NkRecord } from './nkerp-sync/types.js';
 import { expiry, guests, identityHash, read, removals, removalUntil, rooms, stayDates, stayKey, write, transaction, prune, type Removal } from './accommodation-store.js';
 import { photoStore, prunePhotos } from './nkerp-photos.js';
@@ -36,11 +36,12 @@ const dateTime = (v: unknown) => ({
 function mapStay(a: NkRecord, start: unknown, end: unknown, nkRoom?: {building:string; room:string}): StoredReservation {
   const arrival = dateTime(start);
   const departure = dateTime(end);
-  const itsId = str(a.ITSId ?? a.AppicantITSId);
+  // NKERP lists some zaereen before their ITS is made: they come in by name.
+  const itsId = cleanIts(a.ITSId) || cleanIts(a.AppicantITSId);
   const tourRefNo = str(a.TourRefenceNO ?? a.TourReferenceNo);
   const family = str(a.FamilyName ?? a.Family);
   const groupLeadName = str(a.GroupLeadFullName);
-  const id = 'nkerp-' + createHash('sha256').update(JSON.stringify([norm(tourRefNo), itsId, arrival.date])).digest('hex').slice(0, 24);
+  const id = 'nkerp-' + createHash('sha256').update(JSON.stringify([norm(tourRefNo), personKey(itsId, a.ApplicantName), arrival.date])).digest('hex').slice(0, 24);
   const building = normalizeBuildingName(nkRoom?.building || '');
   const roomNumber = normalizeRoomNumber(nkRoom?.room || '');
   return {
@@ -99,15 +100,23 @@ const daysApart = (a: Reservation, b: Reservation) =>
 export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) {
   return transaction(() => {
     const history = new Set(read<Record<string,string>[]>('history',[]).map(row => JSON.stringify([norm(row['Tour ID']),str(row.ITS)])));
-    const current = new Map(guests().map(r => [r.itsId && r.tourRefNo && r.arrivalDate ? stayKey(r) : r.id, r as StoredReservation]));
+    // A stay is known by tour, person and arrival; the person is their ITS, or their name when they have none.
+    const current = new Map<string, StoredReservation>();
+    const keyOf = new Map<StoredReservation, string>();
+    for (const r of guests() as StoredReservation[]) {
+      let key = personKey(r.itsId, r.applicantName) && r.tourRefNo && r.arrivalDate ? stayKey(r) : r.id;
+      if (current.has(key)) key = r.id;   // never lose a record that shares a key with another
+      current.set(key, r);
+      keyOf.set(r, key);
+    }
     const removed = removals();
     const inventory = rooms();
-    const byTourGuest = (r: Reservation) => JSON.stringify([norm(r.tourRefNo), str(r.itsId)]);
+    const byTourGuest = (r: Reservation) => JSON.stringify([norm(r.tourRefNo), personKey(r.itsId, r.applicantName)]);
     const stamp = new Date(now).toISOString();
     const hidden: HiddenStay[] = [];
     const live: StoredReservation[] = [];
     for (const source of incoming) {
-      if (!source.tourRefNo || !source.itsId || !source.arrivalDate || !source.departureDate || expiry(source) <= now) continue;
+      if (!source.tourRefNo || !personKey(source.itsId, source.applicantName) || !source.arrivalDate || !source.departureDate || expiry(source) <= now) continue;
       const entry = removed[removalKey(source)];
       if (isDeleted(entry, source, now)) {
         hidden.push({ key: removalKey(source), tour: source.tourRefNo, its: source.itsId, name: source.applicantName,
@@ -129,6 +138,17 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
     for (const r of live) {
       const identity = byTourGuest(r);
       sourcesByPerson.set(identity, [...(sourcesByPerson.get(identity) || []), r]);
+    }
+    // A zair saved by name before their ITS was made: once NKERP gives the ITS, the saved stays are theirs.
+    for (const [identity, sources] of sourcesByPerson) {
+      const its = cleanIts(sources[0].itsId);
+      if (!its || storedByPerson.has(identity)) continue;
+      const byName = byTourGuest({...sources[0], itsId: ''});
+      if (sourcesByPerson.has(byName) || !JSON.parse(byName)[1].startsWith(NAME_KEY)) continue;
+      const saved = storedByPerson.get(byName);
+      if (!saved) continue;
+      storedByPerson.set(identity, saved);
+      storedByPerson.delete(byName);
     }
     const matches: [StoredReservation, StoredReservation | undefined][] = [];
     const stale: StoredReservation[] = [];
@@ -156,7 +176,7 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
       const person = byTourGuest(stored);
       const stays = matches.filter(([source]) => byTourGuest(source) === person).map(([source, previous]) => previous ?? source);
       if (keepOutdatedCopy(stored, stays)) continue;
-      current.delete(stayKey(stored));
+      current.delete(keyOf.get(stored) ?? stayKey(stored));
       changed++;
     }
     for (const [source, previous] of matches) {
@@ -191,7 +211,7 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
       merged.roomId = inventory.find(r => r.building === merged.building && r.roomNumber === merged.roomNumber)?.id;
       if (JSON.stringify(previous) !== JSON.stringify(merged)) {
         merged.updatedAt = stamp;
-        if (previous) current.delete(stayKey(previous));
+        if (previous) current.delete(keyOf.get(previous) ?? stayKey(previous));
         current.set(stayKey(merged), merged);
         changed++;
       }

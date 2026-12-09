@@ -24,8 +24,8 @@ import type {
 } from './types.js';
 import { ALL_ACTIONS } from './types.js';
 import {
-  addDays, day, errorMessage, errorTypeName, groupBy, norm, parseTupleKey, place, pyRepr, pyTitle, sortBy,
-  sortedStrings, stampsIn, todayIn, tuple, tupleKey,
+  addDays, day, errorMessage, errorTypeName, groupBy, itsOfKey, parseTupleKey, personKey, place, pyRepr, pyTitle, sortBy,
+  sortedStrings, stampsIn, todayIn, tuple, tupleKey, whoIs,
 } from './util.js';
 
 export const LOOKBACK_DAYS = 21;     // stays that arrived up to this long ago can still be reallocated / deallocated
@@ -121,7 +121,8 @@ export class Run {
     const sheet = a.sheet || ['', ''];
     const nights = a.nights ?? [];
     this.hist.push({
-      Action: action, Result: result, 'Tour ID': a.ref, ITS: a.its, Name: a.name, Arrival: a.arrival || '',
+      // A zair without an ITS is logged with a blank ITS and found again by name (see memory()).
+      Action: action, Result: result, 'Tour ID': a.ref, ITS: itsOfKey(a.its), Name: a.name, Arrival: a.arrival || '',
       'Sheet Building': pyTitle(sheet[0]), 'Sheet Room': sheet[1], 'NKERP Before': a.before ?? '',
       'NKERP After': a.after ?? '', Nights: nights.length ? `${nights[0]} to ${nights[nights.length - 1]}` : '',
       Details: details || '',
@@ -202,7 +203,7 @@ export class Run {
       if (this.stopped() || this.full()) return;
       const nights = rm.nights;
       const days = nights.map((n) => n.day);
-      const label = `${rm.ref} ${rm.name} (ITS ${rm.its}) ${place(...rm.was)}`;
+      const label = `${rm.ref} ${rm.name} (${whoIs(rm.its)}) ${place(...rm.was)}`;
       const kw: LogArgs = { ref: rm.ref, its: rm.its, name: rm.name, arrival: rm.arrival, sheet: null,
         before: place(...rm.was), nights: days };
       const entry: ReportEntry = { action: 'deallocate', group: label, people: [rm.name], dates: days,
@@ -308,7 +309,7 @@ export class Run {
       const tids = sortBy(new Set(its.map((it) => it.app.TourID)), (t) => t as number);
       const dates = sortedStrings(its.flatMap((it) => it.dates.map((d) => String(d.ArrivalDate))));
       const rows: [string, LogArgs][] = its.map((it) => ['ALLOCATE', {
-        ref, its: norm(it.app.ITSId), name: String(it.app.ApplicantName).trim(), arrival, sheet: [bname, rno],
+        ref, its: personKey(it.app.ITSId, it.app.ApplicantName), name: String(it.app.ApplicantName).trim(), arrival, sheet: [bname, rno],
         nights: it.dates.map((d) => day(d.ArrivalDate)),
       }]);
       let body: ReturnType<typeof allocPayload>;

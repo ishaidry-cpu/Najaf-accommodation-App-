@@ -14,6 +14,39 @@ export function norm(s: unknown): string {
   return text.replace(/\s+/gu, ' ').trim().toUpperCase();
 }
 
+/**
+ * An ITS as NKERP or the app holds it, or '' when the person has none yet. NKERP lists some zaereen before
+ * their ITS is made: the field is blank, null, zero or a placeholder such as 'NA' or '-'.
+ */
+export function cleanIts(s: unknown): string {
+  const text = norm(s).replace(/^['’]+/u, '').trim();
+  return /[1-9]/u.test(text) ? text : '';
+}
+
+/** Prefix of a person key made from a name, for zaereen without an ITS. */
+export const NAME_KEY = 'NAME:';
+
+/**
+ * Who a person is within one tour: their ITS, or, when they have no ITS yet, their name. Every import,
+ * allocation and history lookup matches people by this key, so a zair without an ITS is matched by name.
+ */
+export function personKey(its: unknown, name: unknown): string {
+  const id = cleanIts(its);
+  if (id) return id;
+  const n = norm(name);
+  return n ? NAME_KEY + n : '';
+}
+
+/** The ITS inside a person key ('' for a name key). */
+export function itsOfKey(key: string): string {
+  return key.startsWith(NAME_KEY) ? '' : key;
+}
+
+/** 'ITS 123' or 'name ALI (no ITS)', for notes and labels. */
+export function whoIs(key: string): string {
+  return key.startsWith(NAME_KEY) ? `name ${key.slice(NAME_KEY.length)} (no ITS)` : `ITS ${key}`;
+}
+
 /** First 10 characters (the ISO date part of an NKERP timestamp). */
 export function day(s: unknown): string {
   return String(s).slice(0, 10);

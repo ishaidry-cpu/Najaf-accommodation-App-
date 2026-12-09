@@ -1425,7 +1425,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     title={readOnly ? undefined : "Edit this guest's special requirements"}
                                   >
                                     <span className="font-semibold tabular-nums">
-                                      {m.applicantName} ({m.itsId}):
+                                      {m.applicantName} ({m.itsId || 'No ITS'}):
                                     </span>{' '}
                                     {m.specialRemarks || 'Special VIP requirements noted'}
                                   </button>
@@ -1648,7 +1648,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-baseline gap-x-2">
                                     <span className={`text-[13px] text-stone-900 ${m.isSpecialGuest ? 'font-semibold' : 'font-medium'}`}>{m.applicantName}</span>
-                                    <span className="text-[13px] text-stone-500 tabular-nums">{m.itsId}</span>
+                                    <span className="text-[13px] text-stone-500 tabular-nums">{m.itsId || 'No ITS'}</span>
                                   </div>
                                   <div className="mt-0.5 text-xs text-stone-500 tabular-nums">
                                     Age {m.age} · {m.gender} · {formatStay(m.arrivalDate, m.arrivalTime)} → {formatStay(m.departureDate, m.departureTime)}

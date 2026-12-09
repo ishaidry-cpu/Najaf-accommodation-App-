@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { Reservation, Room } from '../src/types/index.js';
-import { parseArrival } from './nkerp-sync/util.js';
+import { parseArrival, personKey } from './nkerp-sync/util.js';
 import type { HistoryRow } from './nkerp-sync/types.js';
 
 export interface StorageDriver {
@@ -34,7 +34,8 @@ export function expiry(r: Pick<Reservation,'departureDate'|'departureTime'>) {
   const when = Date.parse(departureDate+'T'+String(h).padStart(2,'0')+':'+(tm?.[2] || '59')+':00+03:00');
   return Number.isFinite(when) ? when + 3 * 86400000 : Infinity;
 }
-export const stayKey = (r: Reservation) => JSON.stringify([r.tourRefNo.trim().toUpperCase(),String(r.itsId ?? '').replace(/^['’]/,'').trim(),(parseArrival(r.arrivalDate) || r.arrivalDate)]);
+/** One stay: tour, person (ITS, or name when there is no ITS yet) and arrival day. */
+export const stayKey = (r: Reservation) => JSON.stringify([r.tourRefNo.trim().toUpperCase(),personKey(r.itsId,r.applicantName),(parseArrival(r.arrivalDate) || r.arrivalDate)]);
 export const identityHash = (key: string) => createHash('sha256').update(key).digest('hex');
 
 /** Arrival and departure as NKERP last reported them: a change to either means NKERP moved the stay. */
@@ -51,7 +52,7 @@ export type Removal = number | { until: number; dates?: string; its?: string; na
   arrival?: string; departure?: string; deletedAt?: string };
 export const removalUntil = (entry: Removal | undefined) => typeof entry === 'number' ? entry : entry?.until ?? 0;
 export const removals = () => read<Record<string, Removal>>('removed-stays', {});
-export const historyKey = (r: HistoryRow) => JSON.stringify([r['Tour ID']?.trim().toUpperCase(),r.ITS?.trim(),r.Arrival?.slice(0,10)]);
+export const historyKey = (r: HistoryRow) => JSON.stringify([r['Tour ID']?.trim().toUpperCase(),personKey(r.ITS,r.Name),r.Arrival?.slice(0,10)]);
 export function prune(now = Date.now()) {
   const all = guests();
   const kept = all.filter(r => expiry(r) > now);

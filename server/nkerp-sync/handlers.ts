@@ -9,7 +9,7 @@ import { attention, type AttentionItem } from './guidance.js';
 import { interpretRules } from './instructions.js';
 import type { HistoryRow, ProgressEvent, RunOptions, SyncAction, SyncReport } from './types.js';
 import { ALL_ACTIONS } from './types.js';
-import { addDays, errorMessage, parseArrival, todayIn } from './util.js';
+import { addDays, errorMessage, parseArrival, personKey, todayIn } from './util.js';
 
 export type JobStatus = 'running' | 'succeeded' | 'attention' | 'stopped' | 'failed' | 'cancelled';
 
@@ -305,7 +305,7 @@ export function groupHistory(rows: HistoryRow[], limit = 30): HistoryRun[] {
     }
     const action = String(r.Action ?? '').trim().toUpperCase();
     const result = String(r.Result ?? '').trim().toLowerCase();
-    run.its.add(`${r['Tour ID']}|${r.ITS}`);
+    run.its.add(`${r['Tour ID']}|${personKey(r.ITS, r.Name)}`);
     if (action === 'SEEN') run.seen++;
     else if (action === 'CLEARED') run.cleared++;
     else if (result === 'done') run.done[action.toLowerCase()] = (run.done[action.toLowerCase()] ?? 0) + 1;

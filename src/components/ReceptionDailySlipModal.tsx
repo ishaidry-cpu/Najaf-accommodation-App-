@@ -4865,7 +4865,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                       </div>
                                     </td>
                                     <td className="py-2 px-3 font-bold text-stone-900">{r.applicantName}</td>
-                                    <td className="py-2 px-3 font-mono text-stone-800">{r.itsId}</td>
+                                    <td className="py-2 px-3 font-mono text-stone-800">{r.itsId || 'No ITS'}</td>
                                     <td className="py-2.5 px-3 font-mono font-bold text-emerald-950">
                                       <span className="inline-flex items-center gap-1 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded text-[11px]">
                                         <Clock className="w-3 h-3 text-emerald-700 shrink-0" />
@@ -4950,7 +4950,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                 </div>
                               </td>
                               <td className="py-2 px-3 font-bold text-stone-900">{r.applicantName}</td>
-                              <td className="py-2 px-3 font-mono text-stone-800">{r.itsId}</td>
+                              <td className="py-2 px-3 font-mono text-stone-800">{r.itsId || 'No ITS'}</td>
                               <td className="py-2.5 px-3 font-mono font-bold text-emerald-950">
                                 <span className="inline-flex items-center gap-1 bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded text-[11px]">
                                   <Clock className="w-3 h-3 text-emerald-700 shrink-0" />
@@ -5055,7 +5055,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                       </div>
                                     </td>
                                     <td className="py-2 px-3 font-bold text-stone-900">{r.applicantName}</td>
-                                    <td className="py-2 px-3 font-mono text-stone-800">{r.itsId}</td>
+                                    <td className="py-2 px-3 font-mono text-stone-800">{r.itsId || 'No ITS'}</td>
                                     <td className="py-2.5 px-3 font-mono font-bold text-amber-950">
                                       <span className="inline-flex items-center gap-1 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded text-[11px]">
                                         <Clock className="w-3 h-3 text-amber-700 shrink-0" />
@@ -5133,7 +5133,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                 </div>
                               </td>
                               <td className="py-2 px-3 font-bold text-stone-900">{r.applicantName}</td>
-                              <td className="py-2 px-3 font-mono text-stone-800">{r.itsId}</td>
+                              <td className="py-2 px-3 font-mono text-stone-800">{r.itsId || 'No ITS'}</td>
                               <td className="py-2.5 px-3 font-mono font-bold text-amber-950">
                                 <span className="inline-flex items-center gap-1 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded text-[11px]">
                                   <Clock className="w-3 h-3 text-amber-700 shrink-0" />

@@ -1,5 +1,5 @@
 import type { HistoryRow, MemoryEntry, SheetRow } from './types.js';
-import { familyNo, norm, parseArrival, pyRepr, tupleKey } from './util.js';
+import { familyNo, norm, parseArrival, personKey, pyRepr, tupleKey } from './util.js';
 
 export const SHEET_TAB = 'Zaereen Lodging & Room Allotment Grid';
 export const HISTORY_TAB = 'Sync History';
@@ -85,7 +85,7 @@ export function memory(rows: HistoryRow[], since: string): Map<string, MemoryEnt
     const res = String(r['Result'] ?? '').trim().toLowerCase();
     if (!STATEFUL.has(act) && !CLEARING.has(tupleKey(act, res))) continue;
     const ref = norm(r['Tour ID']);
-    const its = norm(r['ITS']);
+    const its = personKey(r['ITS'], r['Name']);   // a blank ITS: the person is known by name
     if (!ref || !its) continue;
     const k = tupleKey(ref, its);
     mem.set(k, {                                     // like a Python dict: the latest row wins, first-seen order kept

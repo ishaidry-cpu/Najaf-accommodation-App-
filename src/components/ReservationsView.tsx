@@ -1586,7 +1586,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
               {selectedFamilyMembers.map((m) => (
                 <li key={m.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
                   <span className="font-medium text-stone-900">{m.applicantName}</span>
-                  <span className="text-stone-500 tabular-nums">ITS {m.itsId}, age {m.age}</span>
+                  <span className="text-stone-500 tabular-nums">{m.itsId ? `ITS ${m.itsId}` : 'No ITS'}, age {m.age}</span>
                   {m.roomNumber ? (
                     <span className={chip('ok')}>{m.building} {m.roomNumber}</span>
                   ) : (
@@ -1734,7 +1734,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                           <OtherStays others={otherStays.get(res.id)} />
                         </div>
                         <div className="mt-0.5 text-[13px] text-stone-600 tabular-nums">
-                          #{pageStart + idx + 1} · ITS {res.itsId} · {res.age}y {res.gender === 'Female' ? 'F' : 'M'} · Family {res.family}
+                          #{pageStart + idx + 1} · {res.itsId ? `ITS ${res.itsId}` : 'No ITS'} · {res.age}y {res.gender === 'Female' ? 'F' : 'M'} · Family {res.family}
                         </div>
                       </div>
                       <button
@@ -2758,7 +2758,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                     <li key={id} className="flex items-center justify-between gap-3 px-3.5 py-2">
                       <div className="min-w-0">
                         <span className="font-medium text-stone-900">{z.applicantName}</span>
-                        <span className="ml-1.5 text-stone-500 tabular-nums">{z.itsId}</span>
+                        <span className="ml-1.5 text-stone-500 tabular-nums">{z.itsId || 'No ITS'}</span>
                         {isB2A && <span className={`${chip('special')} ml-2`}>B→A entry</span>}
                       </div>
                       <div className="shrink-0 text-stone-600 tabular-nums">
@@ -3014,7 +3014,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                           const elapsed = getDepartureElapsedHours(r);
                           return (
                             <tr key={r.id}>
-                              <td className="border-b border-stone-200 px-3.5 py-2 font-medium text-stone-900 tabular-nums whitespace-nowrap">{r.itsId}</td>
+                              <td className="border-b border-stone-200 px-3.5 py-2 font-medium text-stone-900 tabular-nums whitespace-nowrap">{r.itsId || 'No ITS'}</td>
                               <td className="border-b border-stone-200 px-3 py-2 font-semibold text-stone-950">{r.applicantName}</td>
                               <td className="border-b border-stone-200 px-3 py-2 text-stone-600 tabular-nums whitespace-nowrap">
                                 {r.family} · {shortTour(r.tourRefNo)}

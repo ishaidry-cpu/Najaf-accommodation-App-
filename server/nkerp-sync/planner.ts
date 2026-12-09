@@ -7,12 +7,14 @@
  *      room -> that room (a family split across rooms places only members listed by ITS);
  *   3. the same ITS twice in one tour with different rooms is a duplicate: reported, nobody touched;
  *   4. otherwise the Sheet gives no room.
+ * A person without an ITS (NKERP lists some zaereen before their ITS is made) is matched by name instead:
+ * their key is personKey(ITS, name). Two such people with the same name on one tour are never guessed.
  */
 import type {
   AllocItem, Cleared, MemoryEntry, Move, NkRecord, Notes, Person, Removal, Resolution, SheetIndex, SheetRow,
   Skipped, StateEntry,
 } from './types.js';
-import { day, familyNo, groupBy, norm, parseTupleKey, place, sortBy, sortedStrings, tupleKey } from './util.js';
+import { day, familyNo, groupBy, NAME_KEY, norm, parseTupleKey, personKey, place, sortBy, sortedStrings, tupleKey, whoIs } from './util.js';
 
 /** Ordered multi-map used for notes (keeps Python defaultdict(list) insertion order). */
 export function addNote(notes: Notes, key: string, value: string): void {
@@ -35,6 +37,7 @@ export function sheetIndex(rows: SheetRow[]): SheetIndex {
     if (!prev) itsRoom.set(k, [r.building, r.room]);
   }
   for (const k of dupes) itsRoom.delete(k);
+  // A name key with different rooms is two people of the same name, or one person: either way, no guess.
   const famRooms = new Map<string, Map<string, [string, string]>>();
   for (const r of usable) {
     if (!r.family) continue;
@@ -46,6 +49,19 @@ export function sheetIndex(rows: SheetRow[]): SheetIndex {
 }
 
 export const EMPTY_INDEX: SheetIndex = sheetIndex([]);
+
+/** Name keys held by more than one NKERP applicant on a tour: those people can't be told apart by name. */
+function sharedNames(apps: NkRecord[], id: (a: NkRecord) => unknown): Set<string> {
+  const ids = new Map<string, Set<string>>();
+  for (const a of apps) {
+    const k = personKey(a.ITSId, a.ApplicantName);
+    if (!k.startsWith(NAME_KEY)) continue;
+    let s = ids.get(k);
+    if (!s) ids.set(k, (s = new Set()));
+    s.add(JSON.stringify(id(a) ?? a.ApplicantName));
+  }
+  return new Set([...ids].filter(([, s]) => s.size > 1).map(([k]) => k));
+}
 
 /** The Sheet's room for one NKERP person. */
 export function resolve(ix: SheetIndex, its: string, fam: string): Resolution {
@@ -100,15 +116,23 @@ export function plan(sheet: SheetRow[], apps: NkRecord[], today: string):
     }
     const ix = sheetIndex(rs);
     if (!ix.its_room.size && !ix.dupes.size) continue;
-    for (const k of sortedStrings(ix.dupes)) addNote(notes, 'duplicate ITS with different rooms (skipped)', `${ref} ITS ${k}`);
+    for (const k of sortedStrings(ix.dupes)) addNote(notes, 'duplicate ITS with different rooms (skipped)', `${ref} ${whoIs(k)}`);
     const cands = byRef.get(ref) ?? [];
+    const shared = sharedNames(cands, (a) => a.ApplicantinTourId);
     if (!cands.length) {
       bump(skipped, 'tours already fully allocated in NKERP');
       continue;
     }
     const matched = new Set<string>();
     for (const a of cands) {
-      const its = norm(a.ITSId);
+      const its = personKey(a.ITSId, a.ApplicantName);
+      if (!its) continue;
+      if (shared.has(its)) {
+        if (ix.its_room.has(its)) {
+          addNote(notes, 'same name twice on a tour without ITS (skipped)', `${ref} ${String(a.ApplicantName).trim()}`);
+        }
+        continue;
+      }
       const res = resolve(ix, its, familyNo(a.FamilyName));
       if (res.kind === 'split') {
         addNote(notes, 'family split across rooms in the Sheet and person not listed by ITS (skipped)',
@@ -129,7 +153,7 @@ export function plan(sheet: SheetRow[], apps: NkRecord[], today: string):
       matched.add(its);
       out.push({ arrival, ref, building: res.target[0], room: res.target[1], how, app: a, dates });
     }
-    const candIts = new Set(cands.map((a) => norm(a.ITSId)));
+    const candIts = new Set(cands.map((a) => personKey(a.ITSId, a.ApplicantName)));
     for (const k of ix.its_room.keys()) {
       if (!matched.has(k) && !candIts.has(k)) bump(skipped, 'Sheet people already allocated in NKERP');
     }
@@ -140,14 +164,20 @@ export function plan(sheet: SheetRow[], apps: NkRecord[], today: string):
 /** A tour's NKERP room-nights -> {ITS: person with nights [{day, building, room, row, entry}]}. */
 export function peopleOnTour(rows: NkRecord[], ref: string): Map<string, Person> {
   const out = new Map<string, Person>();
+  const shared = new Set<string>();   // one name, no ITS, two applicants: left out, never guessed
   for (const r of rows) {
     if (r.IsActive === false || !r.OccupiedDate) continue;
     for (const x of r.RoomAllocatedDates_Current || []) {
       if (x.IsActive === false) continue;
       if (x.TourReferenceNo && norm(x.TourReferenceNo) !== ref) continue;   // another tour sharing the room
-      const its = norm(x.AppicantITSId);
-      if (!its) continue;
+      const its = personKey(x.AppicantITSId, x.ApplicantName);
+      if (!its || shared.has(its)) continue;
       let p = out.get(its);
+      if (p && its.startsWith(NAME_KEY) && x.ApplicantId != null && p.aid != null && x.ApplicantId !== p.aid) {
+        shared.add(its);
+        out.delete(its);
+        continue;
+      }
       if (!p) {
         p = { its, aid: x.ApplicantId ?? null, ref, tour_id: x.TourId ?? null, name: String(x.ApplicantName ?? '').trim(),
           family: familyNo(x.Family), nights: [] };
@@ -210,11 +240,13 @@ export function planSync(sheet: SheetRow[], current: Map<string, Map<string, Per
       }
     }
   }
+  const shared = new Map([...groupBy(apps, (a) => norm(a.TourRefenceNO))]
+    .map(([ref, list]) => [ref, sharedNames(list, (a) => a.ApplicantinTourId)]));
   for (const a of apps) {
     const ref = norm(a.TourRefenceNO);
-    const its = norm(a.ITSId);
+    const its = personKey(a.ITSId, a.ApplicantName);
     const ix = idx.get(ref);
-    if (ix && !state.has(tupleKey(ref, its))) {
+    if (its && !shared.get(ref)?.has(its) && ix && !state.has(tupleKey(ref, its))) {
       const res = resolve(ix, its, familyNo(a.FamilyName));
       if (res.kind === 'room') {
         const first = ((a.TourIternaryDates || [{}])[0] || {}).ArrivalDate || '';
@@ -230,7 +262,7 @@ export function planSync(sheet: SheetRow[], current: Map<string, Map<string, Per
     const res = resolve(idx.get(ref) ?? EMPTY_INDEX, its, p ? p.family : '');
     if (res.kind === 'room') continue;          // still has a room in the Sheet; reallocation handles any change
     if (res.kind !== 'none') {
-      addNote(notes, 'Sheet unclear for a previously synced person (left alone)', `${ref} ITS ${its}: ${res.how}`);
+      addNote(notes, 'Sheet unclear for a previously synced person (left alone)', `${ref} ${whoIs(its)}: ${res.how}`);
       continue;
     }
     const was: [string, string] = [m.building, m.room];
@@ -243,10 +275,10 @@ export function planSync(sheet: SheetRow[], current: Map<string, Map<string, Per
       const here = sortedStrings(future.map((n) => place(n.building, n.room))).join(', ');
       cleared.push({ ...base, details: `Sheet cleared; NKERP has them in ${here}, not the last synced room; left alone` });
       addNote(notes, 'Sheet cleared but NKERP room differs from last sync (left alone)',
-        `${ref} ${base.name} (ITS ${its}): NKERP ${here}, last synced ${place(...was)}`);
+        `${ref} ${base.name} (${whoIs(its)}): NKERP ${here}, last synced ${place(...was)}`);
     } else {
       if (mine.length < future.length) {
-        addNote(notes, 'deallocated only the last synced room; other NKERP nights left', `${ref} ${base.name} (ITS ${its})`);
+        addNote(notes, 'deallocated only the last synced room; other NKERP nights left', `${ref} ${base.name} (${whoIs(its)})`);
       }
       removals.push({ ...base, person: p, nights: mine });
     }
