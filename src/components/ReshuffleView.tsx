@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, Download, Hotel, Info, Loader2, Plus, RefreshCw, Shuffle, Wand2, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Download, Hotel, Info, Loader2, Plus, RefreshCw, Shuffle, Square, Wand2, X } from 'lucide-react';
 import { btn, btnSm, card, chip, field, fieldLabel, PageHeader, panel } from './ui';
 import { type City, fmtDay, todayBaghdad } from '../services/approvalPlanner';
 import {
   CHANGE_LABEL, changeKind, cityDates, cityStay, defaultReshuffleSettings, normalizeReshuffleSettings, officeKey, officeMode, type OfficeMode, officeName,
-  officeWords, type PlannedTour, planReshuffle, preExitText, refMatches, type ReshuffleReport, type ReshuffleSettings, type ReshuffleSnapshot,
-  type ReshuffleTour, sizeAllowed, sizeText, staysText, summaryLine, tourLabel, tripStart,
+  officeWords, type PlannedTour, preExitText, refMatches, type ReshuffleReport, type ReshuffleSettings, type ReshuffleSnapshot,
+  type ReshuffleTour, sizeAllowed, sizeText, staysText, summaryLine, swapSizeAllowed, swapSizeText, tourLabel, tripStart,
 } from '../services/reshuffle';
+import { PlanStopped, reshufflePlanner } from '../services/reshufflePlan';
 import { loadReshuffle, refreshReshuffle, saveReshuffleSettings } from '../services/reshuffleApi';
 import { downloadReshuffleExcel } from '../services/reshuffleExport';
 
@@ -148,20 +149,26 @@ export const ReshuffleView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const alive = useRef(true);
+  const planner = useMemo(() => reshufflePlanner(), []);
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
+    return () => { alive.current = false; planner.stop(); };
+  }, [planner]);
 
-  /** Plan on the next frame, so the "Working out the plan" state paints first. */
-  const plan = useCallback((snap: ReshuffleSnapshot, settings: ReshuffleSettings) => new Promise<void>(resolve => {
+  /** The plan is worked out in a Web Worker, so the page stays usable (and can stop it) while the solver runs. */
+  const plan = useCallback(async (snap: ReshuffleSnapshot, settings: ReshuffleSettings) => {
     setBusy('planning');
-    setTimeout(() => {
-      try { if (alive.current) setReport(planReshuffle(snap, settings)); }
-      catch (e) { setError(e instanceof Error ? `The plan could not be worked out: ${e.message}` : 'The plan could not be worked out.'); }
-      finally { if (alive.current) setBusy(null); resolve(); }
-    }, 30);
-  }), []);
+    try {
+      const next = await planner.plan(snap, settings);
+      if (alive.current) setReport(next);
+    } catch (e) {
+      if (alive.current && !(e instanceof PlanStopped)) {
+        setError(e instanceof Error ? `The plan could not be worked out: ${e.message}` : 'The plan could not be worked out.');
+      }
+    } finally {
+      if (alive.current) setBusy(null);
+    }
+  }, [planner]);
 
   useEffect(() => {
     loadReshuffle().then(async state => {
@@ -258,7 +265,12 @@ export const ReshuffleView: React.FC = () => {
     const sized = fromOffices.filter(t => sizeAllowed(t, settings));
     return { offices: fromOffices.length, sized: sized.length, pax: sized.reduce((n, t) => n + t.paxFaiz, 0) };
   }, [snapshot, settings, windowTours]);
-  const setPax = (k: 'hotelPaxMin' | 'hotelPaxMax', v: string) => set(k, Math.max(0, Math.round(Number(v)) || 0));
+  const setPax = (k: 'hotelPaxMin' | 'hotelPaxMax' | 'swapPaxMin' | 'swapPaxMax', v: string) => set(k, Math.max(0, Math.round(Number(v)) || 0));
+  /** Faiz groups arriving in the window that may change their order or dates. */
+  const swapMatch = useMemo(() => {
+    const sized = windowTours.filter(t => swapSizeAllowed(t, settings));
+    return { all: windowTours.length, sized: sized.length };
+  }, [windowTours, settings]);
 
   const r = report;
   const span = r ? `${fmtDay(r.settings.from)}–${fmtDay(r.settings.to)}` : '';
@@ -339,6 +351,25 @@ export const ReshuffleView: React.FC = () => {
                   : <>None of the {sizeMatch.offices} group{sizeMatch.offices === 1 ? '' : 's'} from these offices arriving in these dates has {sizeText(settings)}.</>}</p>
             )}
           </div>
+          <div className="sm:col-span-2">
+            <span id="reshuffle-swap-size" className={fieldLabel}>Size of the groups that may swap (Faiz pax)</span>
+            <div role="group" aria-labelledby="reshuffle-swap-size" className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-sm text-stone-700">From
+                <input type="number" min={0} max={5000} inputMode="numeric" className={`${field} !w-24 tabular-nums`} placeholder="Any"
+                  aria-label="Smallest group that may swap, Faiz pax" value={draft.swapPaxMin || ''} onChange={e => setPax('swapPaxMin', e.target.value)} /></label>
+              <label className="flex items-center gap-2 text-sm text-stone-700">to
+                <input type="number" min={0} max={5000} inputMode="numeric" className={`${field} !w-24 tabular-nums`} placeholder="Any"
+                  aria-label="Largest group that may swap, Faiz pax" value={draft.swapPaxMax || ''} onChange={e => setPax('swapPaxMax', e.target.value)} /></label>
+              <span className="text-sm text-stone-700">pax</span>
+            </div>
+            <p className="mt-1.5 text-[13px] text-stone-600">Only groups of this size may change city order or dates; smaller groups keep their approved stays, so the plan gives a few big swaps instead of many small ones. Leave both blank to let any group swap.</p>
+            {snapshot?.collectedAt && (settings.swapPaxMin > 0 || settings.swapPaxMax > 0) && (
+              <p className={`mt-1.5 text-[13px] tabular-nums ${swapMatch.sized ? 'text-stone-600' : 'text-amber-800'}`}>
+                {swapMatch.sized
+                  ? <>{swapMatch.sized} of {swapMatch.all} group{swapMatch.all === 1 ? '' : 's'} arriving in these dates {swapMatch.sized === 1 ? 'has' : 'have'} {swapSizeText(settings)}.</>
+                  : <>None of the {swapMatch.all} group{swapMatch.all === 1 ? '' : 's'} arriving in these dates has {swapSizeText(settings)}: no group swaps.</>}</p>
+            )}
+          </div>
           <div className="sm:col-span-2 lg:col-span-4 grid gap-4 lg:grid-cols-2 items-start">
             <div className={`${panel} p-4`}>
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -411,9 +442,15 @@ export const ReshuffleView: React.FC = () => {
           <p className="text-[13px] text-stone-600 max-w-[60ch]">
             {needsRead ? 'Generating reads the approved Tour IDs for these dates from NKERP first (about half a minute).'
               : `Uses the NKERP read from ${ago(snapshot?.collectedAt ?? null)}. Refresh from NKERP for the latest approvals.`}</p>
-          <button type="button" className={btn.primary} onClick={generate} disabled={working || busy === 'loading'}>
-            {working ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-            {busy === 'reading' ? 'Reading NKERP…' : busy === 'planning' ? 'Working out the plan…' : 'Generate report'}</button>
+          <div className="flex flex-wrap items-center gap-2">
+            {busy === 'planning' && (
+              <button type="button" className={btn.secondary} onClick={() => planner.stop()} title="Stop working out this plan">
+                <Square className="w-4 h-4" />Stop</button>
+            )}
+            <button type="button" className={btn.primary} onClick={generate} disabled={working || busy === 'loading'}>
+              {working ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+              {busy === 'reading' ? 'Reading NKERP…' : busy === 'planning' ? 'Working out the plan…' : 'Generate report'}</button>
+          </div>
         </footer>
       </section>
 
@@ -433,6 +470,7 @@ export const ReshuffleView: React.FC = () => {
               <h2 id="reshuffle-report" className="text-lg font-semibold text-stone-950 tabular-nums">Reshuffle: approved tours arriving {span}</h2>
               <span className={chip('neutral')}>Najaf {r.settings.limits.NAJAF} · Karbala {r.settings.limits.KARBALA}</span>
               {(r.settings.hotelPaxMin > 0 || r.settings.hotelPaxMax > 0) && <span className={chip('neutral')}>Hotel groups: {sizeText(r.settings)}</span>}
+              {(r.settings.swapPaxMin > 0 || r.settings.swapPaxMax > 0) && <span className={chip('neutral')}>Swap groups: {swapSizeText(r.settings)}</span>}
               {r.settings.preExits.length > 0 && <span className={chip('brand')}>{r.settings.preExits.length} pre-exit{r.settings.preExits.length === 1 ? '' : 's'}</span>}
               {stale && <span className={chip('wait')}>Settings changed: generate again</span>}
             </div>

@@ -4,7 +4,7 @@
  */
 import * as XLSX from 'xlsx';
 import { CITY_NAME, fmtDay } from './approvalPlanner';
-import { CHANGE_LABEL, changeKind, cityDates, cityStay, officeName, preExitText, refMatches, type ReshuffleReport, sizeText, staysText, summaryLine, tourLabel } from './reshuffle';
+import { CHANGE_LABEL, changeKind, cityDates, cityStay, officeName, preExitText, refMatches, type ReshuffleReport, sizeText, staysText, summaryLine, swapSizeText, tourLabel } from './reshuffle';
 
 const stamp = (iso: string | null) => {
   if (!iso) return 'not yet';
@@ -21,7 +21,7 @@ export function reshuffleWorkbook(r: ReshuffleReport, generatedAt = new Date()):
     [summaryLine(r)],
     [`Highest day now: Najaf ${r.peaks.now.NAJAF}, Karbala ${r.peaks.now.KARBALA}. After: Najaf ${r.peaks.after.NAJAF}, Karbala ${r.peaks.after.KARBALA}.`],
     [`Offices that may go to hotel: ${Object.keys(r.settings.officeRules).length ? (r.matchedOffices.join(', ') || 'none (swap only)') : r.settings.hotelOffices.trim() || 'any office'}` +
-      `${r.settings.preExits.length ? ` · Pre-exit: ${r.settings.preExits.map(e => `${tourLabel(r.planned.find(p => refMatches(p.tour.ref, e.ref))?.tour.ref ?? e.ref)} (${preExitText(e.cities)})`).join(', ')}` : ''} · Group size: ${sizeText(r.settings)} · Hotel for both trips: ${r.settings.allowBothHotel ? 'allowed' : 'not allowed'} · NKERP read ${stamp(r.collectedAt)} · Generated ${stamp(generatedAt.toISOString())}`],
+      `${r.settings.preExits.length ? ` · Pre-exit: ${r.settings.preExits.map(e => `${tourLabel(r.planned.find(p => refMatches(p.tour.ref, e.ref))?.tour.ref ?? e.ref)} (${preExitText(e.cities)})`).join(', ')}` : ''} · Group size: ${sizeText(r.settings)} · Swap size: ${swapSizeText(r.settings)} · Hotel for both trips: ${r.settings.allowBothHotel ? 'allowed' : 'not allowed'} · NKERP read ${stamp(r.collectedAt)} · Generated ${stamp(generatedAt.toISOString())}`],
     ...r.notes.map(n => [n]),
     [],
   ];

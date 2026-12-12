@@ -8,7 +8,8 @@
  *  1. move as few groups to a hotel as possible (so the largest groups go first);
  *  2. then change as few approved city stays as possible;
  *  3. then keep as many Faiz pax-nights in Faiz as possible.
- * It is solved exactly (integer programming), not by trial and error.
+ * It is solved exactly (integer programming with HiGHS), not by trial and error. Only groups of the chosen swap size
+ * may change their stays; every other group keeps what is approved, so the plan moves a few large groups, not many small ones.
  *
  * City stays follow the approval engine (approvalPlanner.ts): a chat request (dates or sequence) is followed as
  * written; otherwise the balanced split (equal nights, Karbala one extra night when odd), with only the order
@@ -21,7 +22,6 @@
  * before the transfer, and the last city also counts the departure day. Tours outside the window keep their
  * approved load, read from the dashboard. Nothing here writes to NKERP.
  */
-import solver from 'javascript-lp-solver';
 import {
   addDays, CITIES, CITY_NAME, type ChatMessage, type City, type DayCell, daysBetween, fmtDay, localDay, readChat, type Segment,
   segmentProblems, splitInOrder,
@@ -73,6 +73,12 @@ export interface ReshuffleSettings {
   /** A group may keep exactly the city stays approved now. */
   keepApproved: boolean;
   /**
+   * Size of the groups that may change their city order or dates, in Faiz pax (inclusive), as for hotel moves:
+   * 0 means no bound. A group outside it keeps the stays approved now.
+   */
+  swapPaxMin: number;
+  swapPaxMax: number;
+  /**
    * Office by office: 'exit' lets the office's groups go to a hotel and swap, 'swap' keeps them in Faiz (they may only
    * swap order or dates). Keyed by the office name in lower case (`officeKey`); an office not listed follows `hotelOffices`.
    */
@@ -91,7 +97,7 @@ export interface PreExit {
 export const defaultReshuffleSettings = (today: string): ReshuffleSettings => ({
   from: today, to: addDays(today, 15), limits: { NAJAF: 290, KARBALA: 390 },
   hotelOffices: 'Karachi, UAE, Mumbai', hotelPaxMin: 0, hotelPaxMax: 0, allowBothHotel: true, keepApproved: true,
-  officeRules: {}, preExits: [],
+  swapPaxMin: 10, swapPaxMax: 0, officeRules: {}, preExits: [],
 });
 
 const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
@@ -109,6 +115,9 @@ export function normalizeReshuffleSettings(input: unknown, today: string): Reshu
   let paxMin = limit(x.hotelPaxMin, d.hotelPaxMin);
   let paxMax = limit(x.hotelPaxMax, d.hotelPaxMax);
   if (paxMax > 0 && paxMax < paxMin) [paxMin, paxMax] = [paxMax, paxMin];
+  let swapMin = limit(x.swapPaxMin, d.swapPaxMin);
+  let swapMax = limit(x.swapPaxMax, d.swapPaxMax);
+  if (swapMax > 0 && swapMax < swapMin) [swapMin, swapMax] = [swapMax, swapMin];
   const officeRules: Record<string, OfficeMode> = {};
   if (x.officeRules && typeof x.officeRules === 'object' && !Array.isArray(x.officeRules)) {
     for (const [k, v] of Object.entries(x.officeRules).slice(0, 300)) {
@@ -132,6 +141,7 @@ export function normalizeReshuffleSettings(input: unknown, today: string): Reshu
     hotelPaxMin: paxMin, hotelPaxMax: paxMax,
     allowBothHotel: typeof x.allowBothHotel === 'boolean' ? x.allowBothHotel : d.allowBothHotel,
     keepApproved: typeof x.keepApproved === 'boolean' ? x.keepApproved : d.keepApproved,
+    swapPaxMin: swapMin, swapPaxMax: swapMax,
     officeRules, preExits,
   };
 }
@@ -204,9 +214,17 @@ export const preExitText = (cities: City[]) => cities.map(c => CITY_NAME[c]).joi
 export function sizeAllowed(t: Pick<ReshuffleTour, 'paxFaiz'>, s: Pick<ReshuffleSettings, 'hotelPaxMin' | 'hotelPaxMax'>) {
   return t.paxFaiz >= (s.hotelPaxMin || 0) && (!s.hotelPaxMax || t.paxFaiz <= s.hotelPaxMax);
 }
+/** The group's Faiz pax is within the chosen size for changing city order or dates. */
+export function swapSizeAllowed(t: Pick<ReshuffleTour, 'paxFaiz'>, s: Pick<ReshuffleSettings, 'swapPaxMin' | 'swapPaxMax'>) {
+  return t.paxFaiz >= (s.swapPaxMin || 0) && (!s.swapPaxMax || t.paxFaiz <= s.swapPaxMax);
+}
 /** "any size", "20 Faiz pax or more", "up to 15 Faiz pax", "10–30 Faiz pax", "exactly 12 Faiz pax". */
 export function sizeText(s: Pick<ReshuffleSettings, 'hotelPaxMin' | 'hotelPaxMax'>) {
-  const lo = s.hotelPaxMin || 0, hi = s.hotelPaxMax || 0;
+  return rangeText(s.hotelPaxMin, s.hotelPaxMax);
+}
+export const swapSizeText = (s: Pick<ReshuffleSettings, 'swapPaxMin' | 'swapPaxMax'>) => rangeText(s.swapPaxMin, s.swapPaxMax);
+function rangeText(min: number, max: number) {
+  const lo = min || 0, hi = max || 0;
   if (!lo && !hi) return 'any size';
   if (lo && hi) return lo === hi ? `exactly ${lo} Faiz pax` : `${lo}–${hi} Faiz pax`;
   return lo ? `${lo} Faiz pax or more` : `up to ${hi} Faiz pax`;
@@ -292,8 +310,11 @@ export interface ReshuffleReport {
   ms: number;
 }
 
-/** The stays a group may take, by the approval engine's rules. */
-function stayChoices(t: ReshuffleTour, keepApproved: boolean): { rule: StayRule; choices: Segment[][] } {
+/**
+ * The stays a group may take, by the approval engine's rules. A group that may not swap (outside the swap size) keeps
+ * what is approved now, unless the approved stays do not fit its trip.
+ */
+function stayChoices(t: ReshuffleTour, keepApproved: boolean, maySwap = true): { rule: StayRule; choices: Segment[][]; fixed: boolean } {
   const start = tripStart(t), end = tripEnd(t);
   const approved = cleanSegments(t.approved);
   const approvedOk = approved.length > 0 && !segmentProblems(approved, start, end).length;
@@ -309,7 +330,8 @@ function stayChoices(t: ReshuffleTour, keepApproved: boolean): { rule: StayRule;
   if (keepApproved && approvedOk) choices = [approved, ...choices];
   const unique: Segment[][] = [];
   for (const c of choices) if (c.length && !unique.some(u => sameSegments(u, c))) unique.push(c);
-  return { rule, choices: unique };
+  if (!maySwap && approvedOk) return { rule, choices: [approved], fixed: true };
+  return { rule, choices: unique, fixed: false };
 }
 
 /** Tour IDs the Tour Operator asked in chat to link ("link this tour id with 4007", "3795, 3796 and 3797 linked together"). */
@@ -334,13 +356,89 @@ function linkedGroups(tours: ReshuffleTour[]): number[][] {
   return [...groups.values()].filter(g => g.length > 1);
 }
 
-const LP_TIMEOUT_MS = 20_000;
+/** The part of HiGHS (the `highs` package) the plan uses: solve a model written in CPLEX LP format. */
+export interface MipSolver {
+  solve(problem: string, options?: Record<string, string | number | boolean>): { Status: string; Columns: Record<string, { Primal?: number }> };
+}
+
+type Sense = '<=' | '>=' | '=';
+/** A small mixed-integer model with several objectives, solved one after another (each kept at its best while the next is optimised). */
+class MipModel {
+  private rows = new Map<string, { sense: Sense; rhs: number }>();
+  private columns: { name: string; binary: boolean; coef: Record<string, number>; obj: Record<string, number> }[] = [];
+  row(name: string, sense: Sense, rhs: number) { this.rows.set(name, { sense, rhs }); }
+  has(name: string) { return this.rows.has(name); }
+  column(name: string, binary: boolean, coef: Record<string, number>, obj: Record<string, number>) { this.columns.push({ name, binary, coef, obj }); }
+
+  /** CPLEX LP text. Rows are named r0, r1…, so the names used here never reach the parser. */
+  private lp(objective: string, sense: 'min' | 'max', bounds: { objective: string; sense: Sense; rhs: number }[]) {
+    const ids = new Map([...this.rows.keys()].map((k, i) => [k, i]));
+    const terms: string[][] = Array.from({ length: ids.size + bounds.length }, () => []);
+    const obj: string[] = [];
+    const term = (c: number, n: string) => `${c < 0 ? '-' : '+'} ${Math.abs(c)} ${n}`;
+    for (const col of this.columns) {
+      for (const [r, c] of Object.entries(col.coef)) if (c && ids.has(r)) terms[ids.get(r)!].push(term(c, col.name));
+      const o = col.obj[objective] ?? 0;
+      if (o) obj.push(term(o, col.name));
+      bounds.forEach((b, i) => { const c = col.obj[b.objective] ?? 0; if (c) terms[ids.size + i].push(term(c, col.name)); });
+    }
+    const wrap = (xs: string[]) => {
+      const out: string[] = [];
+      for (let i = 0; i < xs.length; i += 12) out.push(xs.slice(i, i + 12).join(' '));
+      return out.join('\n  ');
+    };
+    const lines = [sense === 'min' ? 'Minimize' : 'Maximize', ` obj: ${obj.length ? wrap(obj) : `0 ${this.columns[0].name}`}`, 'Subject To'];
+    const all = [...this.rows.values(), ...bounds];
+    all.forEach((r, i) => { if (terms[i].length) lines.push(` r${i}: ${wrap(terms[i])} ${r.sense} ${r.rhs}`); });
+    const binaries = this.columns.filter(c => c.binary).map(c => c.name);
+    lines.push('Binary');
+    for (let i = 0; i < binaries.length; i += 12) lines.push(` ${binaries.slice(i, i + 12).join(' ')}`);
+    lines.push('End');
+    return lines.join('\n');
+  }
+
+  /**
+   * Optimise each objective in turn, keeping the earlier ones at their best. `ok` checks a solution can be used;
+   * the last good one is returned. All stages together get `timeLimitMs`.
+   */
+  solveLex(solver: MipSolver, stages: [string, 'min' | 'max'][], ok: (values: Record<string, number>) => boolean, timeLimitMs: number) {
+    const deadline = Date.now() + timeLimitMs;
+    const bounds: { objective: string; sense: Sense; rhs: number }[] = [];
+    let values: Record<string, number> | null = null;
+    let timedOut = false;
+    if (!this.columns.length) return { values, timedOut };
+    for (const [objective, sense] of stages) {
+      const left = (deadline - Date.now()) / 1000;
+      if (left < 0.2) { timedOut = true; break; }
+      let result: ReturnType<MipSolver['solve']>;
+      try {
+        result = solver.solve(this.lp(objective, sense, bounds), { time_limit: left, output_flag: false });
+      } catch {
+        break;
+      }
+      const v: Record<string, number> = {};
+      for (const [name, col] of Object.entries(result.Columns ?? {})) v[name] = Number(col?.Primal ?? 0);
+      const usable = (result.Status === 'Optimal' || result.Status === 'Time limit reached') && ok(v);
+      if (result.Status !== 'Optimal') timedOut = timedOut || result.Status === 'Time limit reached';
+      if (!usable) break;
+      values = v;
+      if (result.Status !== 'Optimal') break;
+      // Keep this objective at the value reached (all data are whole numbers) while the next one is optimised.
+      const reached = this.columns.reduce((n, c) => n + (c.obj[objective] ?? 0) * (v[c.name] ?? 0), 0);
+      bounds.push({ objective, sense: sense === 'min' ? '<=' : '>=', rhs: sense === 'min' ? Math.round(reached) + 0.5 : Math.round(reached) - 0.5 });
+    }
+    return { values, timedOut };
+  }
+}
+
+/** Time the solver may take for one plan, all objectives together. */
+export const PLAN_TIME_LIMIT_MS = 25_000;
 
 /**
- * Plan the approved Tour IDs arriving in the window again. `snapshot` is a read of NKERP (server/reshuffle.ts).
- * Runs in the browser in a second or two.
+ * Plan the approved Tour IDs arriving in the window again. `snapshot` is a read of NKERP (server/reshuffle.ts);
+ * `mipSolver` is a loaded HiGHS (`await highs()`). The browser runs it in a Web Worker (reshuffle.worker.ts).
  */
-export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSettings): ReshuffleReport {
+export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSettings, mipSolver: MipSolver, timeLimitMs = PLAN_TIME_LIMIT_MS): ReshuffleReport {
   const t0 = Date.now();
   const settings = input;
   const limits = settings.limits;
@@ -370,7 +468,10 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   const allowed = new Map<number, boolean>();
   const forcedOf = new Map<number, City[]>();
   faizTours.forEach((t, i) => {
-    const { rule, choices: all } = stayChoices(t, settings.keepApproved);
+    const maySwap = swapSizeAllowed(t, settings);
+    const stays = stayChoices(t, settings.keepApproved, maySwap);
+    const rule = stays.rule;
+    let all = stays.choices;
     rules.set(t.id, rule);
     const may = exitAllowed(t, settings, words);
     allowed.set(t.id, may);
@@ -378,6 +479,17 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
     const asked = preExitOf(t, settings.preExits);
     const visits = new Set(all.flatMap(c => c.map(s => s.city)));
     let forced = asked.filter(c => visits.has(c));
+    // A pre-exit the approved stays cannot carry (it never visits that city) may still take the rules' stays.
+    if (!maySwap && asked.length && forced.length < asked.length) {
+      const free = stayChoices(t, settings.keepApproved, true).choices;
+      const freeVisits = new Set(free.flatMap(c => c.map(s => s.city)));
+      if (asked.filter(c => freeVisits.has(c)).length > forced.length) {
+        all = free;
+        forced = asked.filter(c => freeVisits.has(c));
+        visits.clear();
+        for (const c of freeVisits) visits.add(c);
+      }
+    }
     if (asked.length && forced.length < asked.length) {
       const gone = asked.filter(c => !visits.has(c));
       notes.push(`${tourLabel(t.ref)} does not stay in ${preExitText(gone)}, so it ${forced.length ? `is pre-exited in ${preExitText(forced)} only` : 'was not pre-exited'}.`);
@@ -417,17 +529,15 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
   });
 
   // The integer programme: one option per group, each city-day within its limit, linked groups together.
-  const constraints: Record<string, { max?: number; min?: number; equal?: number }> = {};
-  const variables: Record<string, Record<string, number>> = {};
-  const binaries: Record<string, 1> = {};
-  faizTours.forEach((_, i) => { constraints[`one${i}`] = { equal: 1 }; });
+  const model = new MipModel();
+  faizTours.forEach((_, i) => model.row(`one${i}`, '=', 1));
   // A day the groups outside the window already fill beyond the limit cannot be fixed by this plan: it is left out and
   // reported, so it does not push every allowed group off that day for nothing.
   const rows = [...new Set(options.flatMap(o => o.fills))].filter(k => (others.get(k) ?? 0) <= limits[k.split('|')[0] as City]);
   const rowSet = new Set(rows);
   for (const k of rows) {
     const [city] = k.split('|') as [City];
-    constraints[`cap|${k}`] = { max: limits[city] - (others.get(k) ?? 0) };
+    model.row(`cap|${k}`, '<=', limits[city] - (others.get(k) ?? 0));
   }
   const index = new Map(faizTours.map((t, i) => [t.id, i]));
   const links = linkedGroups(faizTours);
@@ -439,54 +549,45 @@ export function planReshuffle(snapshot: ReshuffleSnapshot, input: ReshuffleSetti
     for (let m = 1; m < group.length; m++) {
       const a = index.get(group[0])!, b = index.get(group[m])!;
       const free = !forcedOf.has(group[0]) && !forcedOf.has(group[m]);
-      if (free) for (const city of CITIES) constraints[`link${g}_${m}_${city}`] = { equal: 0 };
+      if (free) for (const city of CITIES) model.row(`link${g}_${m}_${city}`, '=', 0);
       const ta = faizTours[a], tb = faizTours[b];
-      if (tripStart(ta) === tripStart(tb) && tripEnd(ta) === tripEnd(tb)) constraints[`link${g}_${m}_first`] = { equal: 0 };
+      if (tripStart(ta) === tripStart(tb) && tripEnd(ta) === tripEnd(tb)) model.row(`link${g}_${m}_first`, '=', 0);
     }
   });
   options.forEach((o, j) => {
-    const v: Record<string, number> = { [`one${o.tour}`]: 1, moved: o.hotel.length ? 1 : 0, changed: o.changed ? 1 : 0, nights: o.faizNights };
+    const v: Record<string, number> = { [`one${o.tour}`]: 1 };
     const pax = faizTours[o.tour].paxFaiz;
     for (const k of o.fills) if (rowSet.has(k)) v[`cap|${k}`] = (v[`cap|${k}`] ?? 0) + pax;
     links.forEach((group, g) => {
       for (let m = 1; m < group.length; m++) {
         const sign = faizTours[o.tour].id === group[0] ? 1 : faizTours[o.tour].id === group[m] ? -1 : 0;
         if (!sign) continue;
-        for (const city of CITIES) if (o.hotel.includes(city) && `link${g}_${m}_${city}` in constraints) v[`link${g}_${m}_${city}`] = sign;
-        if (`link${g}_${m}_first` in constraints && o.segments[0]?.city === 'KARBALA') v[`link${g}_${m}_first`] = sign;
+        for (const city of CITIES) if (o.hotel.includes(city) && model.has(`link${g}_${m}_${city}`)) v[`link${g}_${m}_${city}`] = sign;
+        if (model.has(`link${g}_${m}_first`) && o.segments[0]?.city === 'KARBALA') v[`link${g}_${m}_first`] = sign;
       }
     });
-    variables[`x${j}`] = v;
-    binaries[`x${j}`] = 1;
+    model.column(`x${j}`, true, v, { moved: o.hotel.length ? 1 : 0, changed: o.changed ? 1 : 0, nights: o.faizNights });
   });
   // A day may be over its limit already because of groups outside the window: allow overflow, and keep it as low as possible first.
-  for (const k of rows) variables[`over|${k}`] = { [`cap|${k}`]: -1, overflow: 1 };
-  for (const k of ['overflow', 'moved', 'changed', 'nights']) for (const v of Object.values(variables)) v[`${k}_bound`] = v[k] ?? 0;
+  rows.forEach((k, i) => model.column(`v${i}`, false, { [`cap|${k}`]: -1 }, { overflow: 1 }));
 
   let timedOut = false;
-  const solve = (optimize: 'overflow' | 'moved' | 'changed' | 'nights', opType: 'min' | 'max') => {
-    const start = Date.now();
-    const r = solver.Solve({ optimize, opType, constraints, variables, binaries, options: { timeout: LP_TIMEOUT_MS } } as never) as
-      { feasible: boolean; result: number; [x: string]: unknown };
-    if (Date.now() - start >= LP_TIMEOUT_MS - 50) timedOut = true;
-    return r;
-  };
   let chosen: Option[] | null = null;
   if (options.length) {
     // In order: least overflow, fewest groups in a hotel, fewest changed stays, most Faiz pax-nights.
-    let best: ReturnType<typeof solve> | null = null;
-    for (const [name, sense] of [['overflow', 'min'], ['moved', 'min'], ['changed', 'min'], ['nights', 'max']] as const) {
-      const r = solve(name, sense);
-      if (!r.feasible) break;
-      best = r;
-      const v = Math.round(r.result);
-      constraints[`${name}_bound`] = sense === 'min' ? { max: v + 0.5 } : { min: v - 0.5 };
-    }
-    const picks = best ? options.filter((_, j) => Number(best![`x${j}`] ?? 0) > 0.5) : [];
-    if (picks.length === faizTours.length && new Set(picks.map(p => p.tour)).size === faizTours.length) chosen = picks;
+    const picksOf = (values: Record<string, number>) => options.filter((_, j) => (values[`x${j}`] ?? 0) > 0.5);
+    const valid = (picks: Option[]) => picks.length === faizTours.length && new Set(picks.map(p => p.tour)).size === faizTours.length;
+    const r = model.solveLex(mipSolver, [['overflow', 'min'], ['moved', 'min'], ['changed', 'min'], ['nights', 'max']], values => valid(picksOf(values)), timeLimitMs);
+    timedOut = r.timedOut;
+    if (r.values) chosen = picksOf(r.values);
   }
-  if (faizTours.length && !chosen) notes.push('The plan could not be worked out, so the approved stays are shown. Try a shorter window.');
-  if (timedOut) notes.push('The solver stopped at its time limit: this plan may not be the smallest change possible.');
+  if (faizTours.length && !chosen) notes.push(timedOut ? 'The plan could not be worked out in time, so the approved stays are shown. Try a shorter window.'
+    : 'The plan could not be worked out, so the approved stays are shown. Try a shorter window.');
+  else if (timedOut) notes.push('The solver stopped at its time limit: this plan may not be the smallest change possible.');
+  const fixedCount = faizTours.filter(t => !swapSizeAllowed(t, settings)).length;
+  if ((settings.swapPaxMin || settings.swapPaxMax) && fixedCount) {
+    notes.push(`Only groups of ${swapSizeText(settings)} may change their city order or dates: the other ${fixedCount} keep the stays approved now.`);
+  }
 
   const linkedNames = new Map<number, string[]>();
   for (const g of links) for (const id of g) linkedNames.set(id, g.filter(x => x !== id).map(x => tourLabel(faizTours[index.get(x)!].ref)));
