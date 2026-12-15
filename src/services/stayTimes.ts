@@ -34,3 +34,42 @@ export function timeOptionsWith(current?: string): string[] {
   const value = normalizeTime(current);
   return value && !TIME_OPTIONS.includes(value) ? [value, ...TIME_OPTIONS] : TIME_OPTIONS;
 }
+
+/** The parts of a stay that say when it leaves its room. */
+type DepartingStay = { departureDate?: string; departureTime?: string; departureTravel?: { kind: string; localTime?: string }[] };
+
+/** Minutes after midnight for `08:00 AM`, `16:00`, `4:00 pm` and the like; undefined when unreadable. */
+function minutesOf(value?: string): number | undefined {
+  const m = /^(\d{1,2}):(\d{2})/.exec(normalizeTime(value));
+  const meridiem = /\b(AM|PM)$/.exec(normalizeTime(value))?.[1];
+  if (!m || !meridiem) return undefined;
+  return ((Number(m[1]) % 12) + (meridiem === 'PM' ? 12 : 0)) * 60 + Number(m[2]);
+}
+
+/**
+ * The moment (epoch ms) a stay leaves its room, in Najaf (Baghdad, UTC+3) time: the flight's take-off on the
+ * departure day when NKERP's travel plan has one, else the first other travel leg that day, else the stay's
+ * departure time (08:00 AM when none is set; NKERP's bare 23:59 means "unknown"). NaN without a departure date.
+ */
+export function departureMoment(r: DepartingStay): number {
+  const date = String(r.departureDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
+  const legs = (r.departureTravel || [])
+    .filter((l) => l.localTime?.slice(0, 10) === date && /T\d\d:\d\d/.test(l.localTime))
+    .sort((a, b) => a.localTime!.localeCompare(b.localTime!));
+  const leg = legs.find((l) => l.kind === 'flight') || legs[0];
+  let minutes = leg ? Number(leg.localTime!.slice(11, 13)) * 60 + Number(leg.localTime!.slice(14, 16)) : undefined;
+  if (minutes === undefined) {
+    const own = String(r.departureTime || '').trim();
+    minutes = /^(23:59|11:59\s*pm)$/i.test(own) ? undefined : minutesOf(own);
+  }
+  minutes ??= minutesOf(SUBVENUE_DEPARTURE_TIME)!;
+  const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
+  const mm = String(minutes % 60).padStart(2, '0');
+  return Date.parse(`${date}T${hh}:${mm}:00+03:00`);
+}
+
+/** True once a stay that leaves on `date` has reached its departure moment by `now` (epoch ms). */
+export function hasLeft(r: DepartingStay, date: string, now: number): boolean {
+  return String(r.departureDate || '').slice(0, 10) === date && departureMoment(r) <= now;
+}

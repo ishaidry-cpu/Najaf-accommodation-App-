@@ -57,7 +57,7 @@ import {
   modalClose,
   modalFooter,
 } from './ui';
-import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, departureMoment, hasLeft } from '../services/stayTimes';
 import { familyGroups, groupOf } from '../utils/familyGroups';
 
 /* ------------------------------------------------------------------ */
@@ -243,6 +243,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   // Date selector for room availability view (defaults to today)
   const todayStr = new Date().toISOString().slice(0, 10);
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
+  // The clock today's room states are worked out against: zaereen leave their room at their departure time
+  // (the flight's take-off when NKERP has one), not at the end of their departure day.
+  const [now, setNow] = useState(() => Date.now());
 
   // All buildings in inventory (core 3 + any custom buildings added by user)
   const distinctBuildings = useMemo(() => {
@@ -557,18 +560,23 @@ export const Dashboard: React.FC<DashboardProps> = ({
           remainingSlots: 0,
           isVip: false,
           vipTourIds: [] as string[],
+          departed: [] as Reservation[],
         };
       }
 
       const occupants = getRoomBookingsOnDate(room, selectedDate, reservations);
-      const currentOccupancy = countEffectivePax(occupants);
+      // Today, zaereen whose departure time has passed no longer take a place; the room's leaving and turnover
+      // marks still count them, as they left today.
+      const departed = selectedDate === todayStr ? occupants.filter((r) => hasLeft(r, selectedDate, now)) : [];
+      const present = departed.length ? occupants.filter((r) => !departed.includes(r)) : occupants;
+      const currentOccupancy = countEffectivePax(present);
       const baseCapacity = room.capacity || room.pax || 2;
       const bufferCapacity = room.buffer || 0;
       const maxCapacity = baseCapacity + bufferCapacity;
       const remainingSlots = Math.max(0, maxCapacity - currentOccupancy);
 
       // Check if occupied by VIP (written in tour ID)
-      const vipOccupants = occupants.filter((r) => {
+      const vipOccupants = present.filter((r) => {
         const tour = (r.tourRefNo || r.tourId || '').toUpperCase();
         return tour.includes('VIP') || tour.includes('V.I.P');
       });
@@ -596,10 +604,37 @@ export const Dashboard: React.FC<DashboardProps> = ({
         remainingSlots,
         isVip,
         vipTourIds,
+        departed,
       };
     },
-    [selectedDate, reservations]
+    [selectedDate, reservations, todayStr, now]
   );
+
+  // Today's room states move on by themselves: at each zair's departure time, at the top of every hour, and when
+  // the page is looked at again (background tabs may hold their timers back).
+  useEffect(() => {
+    if (selectedDate !== todayStr) return;
+    const nextHour = Math.floor(now / 3_600_000) * 3_600_000 + 3_600_000;
+    const nextDeparture = reservations.reduce((soonest, r) => {
+      if (!r.roomNumber || (r.departureDate || '').slice(0, 10) !== selectedDate) return soonest;
+      const t = departureMoment(r);
+      return t > now && t < soonest ? t : soonest;
+    }, nextHour);
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(1000, nextDeparture - Date.now() + 1000));
+    return () => clearTimeout(timer);
+  }, [now, selectedDate, todayStr, reservations]);
+
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === 'visible') setNow(Date.now());
+    };
+    document.addEventListener('visibilitychange', onShow);
+    window.addEventListener('focus', onShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onShow);
+      window.removeEventListener('focus', onShow);
+    };
+  }, []);
 
   // Dynamic room statistics on the selected date
   const filteredRooms = rooms.filter((r) => {
@@ -1963,7 +1998,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         <Lock className="w-3 h-3" />
                         Blocked
                       </span>
-                    ) : state.occupants.length > 0 ? (
+                    ) : state.occupants.length > state.departed.length ? (
                       <>
                         <span className={chip(isFull ? 'bad' : 'wait')}>
                           {isFull
@@ -2046,7 +2081,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 <div className="min-w-0">
                                   <dt className="flex items-center gap-1.5 text-xs text-stone-500">
                                     Departure
-                                    {(booking.departureDate || '').slice(0, 10) === selectedDate && (
+                                    {state.departed.includes(booking) ? (
+                                      <span className={chip('neutral')}>Left at {formatTime(new Date(departureMoment(booking)).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Baghdad' }))}</span>
+                                    ) : (booking.departureDate || '').slice(0, 10) === selectedDate && (
                                       <span className={chip('wait')}>Leaving {isToday ? 'today' : 'this day'}</span>
                                     )}
                                   </dt>

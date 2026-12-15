@@ -30,6 +30,8 @@ export interface BoardRoomState {
   /** A VIP Tour ID (VIP written in the Tour ID) is in the room: the cell carries a small gold "v". */
   isVip?: boolean;
   vipTourIds?: string[];
+  /** Today: occupants whose departure time has passed. They no longer take a place, but still mark the room as left today. */
+  departed?: Reservation[];
 }
 
 /** Which rooms the board brings forward. The others stay in place, faded, so the floors keep their shape. */
@@ -168,9 +170,11 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({
     const toCell = (room: Room, buildingName: string): BoardCell => {
       const st = getRoomState(room);
       const who = st.occupants;
+      const gone = st.departed ?? [];
+      const present = gone.length ? who.filter((o) => !gone.includes(o)) : who;
       const leavers = who.filter((o) => dayOf(o.departureDate) === date);
       const arrivers = who.filter((o) => dayOf(o.arrivalDate) === date && dayOf(o.departureDate) !== date);
-      const lastOut = who.reduce((max, o) => (dayOf(o.departureDate) > max ? dayOf(o.departureDate) : max), '');
+      const lastOut = present.reduce((max, o) => (dayOf(o.departureDate) > max ? dayOf(o.departureDate) : max), '');
 
       const occupancy: Occupancy = st.status;
       const movement: Movement | null =
@@ -190,17 +194,18 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({
       } else if (occupancy === 'available') {
         const base = room.capacity || room.pax || 2;
         parts.push(`vacant, sleeps ${base}${room.buffer ? ` plus ${room.buffer}` : ''}`);
-        if (who.length > 0) parts.push(`${people(who.length)} not taking a bed`);
+        if (present.length > 0) parts.push(`${people(present.length)} not taking a bed`);
       } else {
         parts.push(occupancy === 'full' ? 'full' : `has space for ${st.remainingSlots} more`);
-        parts.push(people(who.length));
+        parts.push(people(present.length));
         parts.push(`${st.currentOccupancy} of ${st.maxCapacity} places taken`);
-        if (tourList(who)) parts.push(tourList(who));
+        if (tourList(present)) parts.push(tourList(present));
         if (lastOut) parts.push(`leaves ${formatDay(lastOut)}`);
       }
       const isVip = occupancy !== 'blocked' && !!st.isVip;
       if (isVip) parts.push(`VIP tour${st.vipTourIds?.length ? ` ${st.vipTourIds.join(', ')}` : ''}`);
-      if (leavers.length > 0) parts.push(`${people(leavers.length)} leaving ${when}`);
+      if (gone.length > 0) parts.push(`${people(gone.length)} left ${when}`);
+      if (leavers.length > gone.length) parts.push(`${people(leavers.length - gone.length)} leaving ${when}`);
       if (arrivers.length > 0) parts.push(`${people(arrivers.length)} arriving ${when}`);
 
       totals[occupancy] += 1;
