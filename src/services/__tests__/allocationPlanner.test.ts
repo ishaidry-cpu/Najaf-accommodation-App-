@@ -53,9 +53,9 @@ describe('AI allocation planner', () => {
     assert.equal(roomOf(plan, fam[2].id), 'Saifee 101');
   });
 
-  it('never puts two families in one room by itself, but offers it as a manual choice', () => {
+  it('never puts gents and ladies of different families in one room by itself, but offers it as a manual choice', () => {
     const a = guest({ family: 'F-1' });
-    const b = guest({ family: 'F-2', applicantName: 'Same Surname Testwala' });
+    const b = guest({ family: 'F-2', gender: 'Female', applicantName: 'Same Surname Testwala' });
     const rooms = [room('Saifee', '101', 2)];
     const plan = planAllocation({ reservations: [a, b], rooms, options: opts(), today: TODAY });
     assert.equal([a, b].filter((r) => roomOf(plan, r.id)).length, 1);
@@ -77,8 +77,8 @@ describe('AI allocation planner', () => {
     assert.match(Object.values(full.unplaced)[0], /No free Burhani room/);
   });
 
-  it('never puts two tours together or overbooks a room already in use', () => {
-    const staying = guest({ tourRefNo: T2, building: 'Saifee', roomNumber: '101', arrivalDate: '2026-11-21', departureDate: '2026-11-24' });
+  it('never puts gents and ladies of two tours together or overbooks a room already in use', () => {
+    const staying = guest({ tourRefNo: T2, gender: 'Female', building: 'Saifee', roomNumber: '101', arrivalDate: '2026-11-21', departureDate: '2026-11-24' });
     const newcomer = guest();
     const plan = planAllocation({ reservations: [staying, newcomer], rooms: [room('Saifee', '101', 2)], options: opts(), today: TODAY });
     assert.equal(roomOf(plan, newcomer.id), null);
@@ -86,6 +86,61 @@ describe('AI allocation planner', () => {
     const later = guest({ arrivalDate: '2026-11-24', departureDate: '2026-11-26' });
     const turnover = planAllocation({ reservations: [staying, later], rooms: [room('Saifee', '101', 2)], options: opts(), today: TODAY });
     assert.equal(roomOf(turnover, later.id), 'Saifee 101');
+  });
+
+  it('lets families of one gender share a room by themselves, across tours, to fill its beds', () => {
+    const a = guest({ family: 'F-1', gender: 'Female', applicantName: 'Sakina Ali' });
+    const b = guest({ family: 'F-2', gender: 'Female', tourRefNo: T2, applicantName: 'Fatema Husain' });
+    const c = guest({ family: 'F-3', gender: 'Male', applicantName: 'Mustafa Ali' });
+    const rooms = [room('Saifee', '101', 2), room('Saifee', '102', 2)];
+    const plan = planAllocation({ reservations: [a, b, c], rooms, options: opts(), today: TODAY });
+    assert.equal(roomOf(plan, a.id), roomOf(plan, b.id));
+    assert.ok(roomOf(plan, c.id));
+    assert.notEqual(roomOf(plan, c.id), roomOf(plan, a.id));
+    assert.match(plan.assignments[plan.units.find((u) => memberIds(u).includes(b.id))!.key]!.reasons.join(' '), /same gender/);
+  });
+
+  it('prefers the same surname when gents of different families share', () => {
+    const ali = guest({ family: 'F-1', applicantName: 'Mustafa Ali', building: 'Burhani', roomNumber: '201' });
+    const other = guest({ family: 'F-2', applicantName: 'Yusuf Husain', building: 'Burhani', roomNumber: '202' });
+    const newcomer = guest({ family: 'F-3', applicantName: 'Qasim Ali' });
+    const rooms = [room('Burhani', '201', 2), room('Burhani', '202', 2)];
+    const plan = planAllocation({ reservations: [ali, other, newcomer], rooms, options: opts(), today: TODAY });
+    assert.equal(roomOf(plan, newcomer.id), 'Burhani 201');
+  });
+
+  it('never puts strangers with a starred guest', () => {
+    const star = guest({ family: 'F-9', isSpecialGuest: true, building: 'Burhani', roomNumber: '201' });
+    const plain = guest({ family: 'F-1', isSpecialGuest: true });
+    const plan = planAllocation({ reservations: [star, plain], rooms: [room('Burhani', '201', 2)], options: opts(), today: TODAY });
+    assert.equal(roomOf(plan, plain.id), null);
+  });
+
+  it('keeps a family of gents and ladies together rather than filling the reserved gents and ladies rooms', () => {
+    const fam = [guest(), guest({ age: 30 }), guest({ gender: 'Female' }), guest({ gender: 'Female', age: 20 })];
+    const rooms = [room('Saifee', '701', 2, { floor: 7 }), room('Saifee', '702', 2, { floor: 7 }), room('Saifee', '101', 2), room('Saifee', '102', 2),
+      room('Burhani', '201', 4)];
+    const plan = planAllocation({ reservations: fam, rooms, options: opts({ rules: { instructions: [], genderRooms: { gents: 2, ladies: 2 } } }), today: TODAY });
+    assert.deepEqual(new Set(fam.map((r) => roomOf(plan, r.id))), new Set(['Burhani 201']));
+  });
+
+  it('fills the reserved gents and ladies rooms with one or two zaereen of different families', () => {
+    const gents = [guest({ family: 'F-1' }), guest({ family: 'F-2', tourRefNo: T2 })];
+    const lady = guest({ family: 'F-3', gender: 'Female' });
+    const rooms = [room('Saifee', '701', 2, { floor: 7 }), room('Saifee', '101', 2), room('Burhani', '201', 2)];
+    const plan = planAllocation({ reservations: [...gents, lady], rooms, options: opts({ rules: { instructions: [], genderRooms: { gents: 1, ladies: 1 } } }), today: TODAY });
+    assert.equal(roomOf(plan, gents[0].id), 'Saifee 701');
+    assert.equal(roomOf(plan, gents[1].id), 'Saifee 701');
+    assert.equal(roomOf(plan, lady.id), 'Saifee 101');
+  });
+
+  it('never splits a family of gents and ladies into the reserved rooms, even when it must be split', () => {
+    // Six pax, no room holds them all: the family is split, but its gents stay out of the reserved gents room.
+    const fam = [guest(), guest({ age: 30 }), guest({ gender: 'Female' }), guest({ gender: 'Female', age: 20 }), guest({ gender: 'Female', age: 18 }), guest({ gender: 'Female', age: 16 })];
+    const rooms = [room('Saifee', '701', 2, { floor: 7 }), room('Burhani', '201', 4), room('Burhani', '202', 2)];
+    const plan = planAllocation({ reservations: fam, rooms, options: opts({ rules: { instructions: [], genderRooms: { gents: 1, ladies: 0 } } }), today: TODAY });
+    assert.ok(fam.every((r) => roomOf(plan, r.id)));
+    assert.ok(fam.every((r) => roomOf(plan, r.id) !== 'Saifee 701'));
   });
 
   it('splits a family that no room can hold, men apart from women and children', () => {
@@ -126,12 +181,14 @@ describe('AI allocation planner', () => {
   });
 
   it('refresh keeps manual changes and fills the space they free', () => {
-    // Two single women on one tour, two rooms; a third family has no room until the user puts the singles together.
-    const s1 = guest({ family: 'F-1', gender: 'Female' });
+    // A single gent and a single lady on one tour (the planner never puts them together), two rooms; of two sisters
+    // arriving later only one finds a bed (beside the single lady) until the user puts the singles together.
+    const s1 = guest({ family: 'F-1' });
     const s2 = guest({ family: 'F-2', gender: 'Female' });
-    const third = guest({ family: 'F-3' });
+    const third = guest({ family: 'F-3', tourRefNo: T2, arrivalDate: '2026-11-23', gender: 'Female' });
+    const wife = guest({ family: 'F-3', tourRefNo: T2, arrivalDate: '2026-11-23', gender: 'Female' });
     const rooms = [room('Saifee', '101', 2), room('Saifee', '102', 2)];
-    const all = [s1, s2, third];
+    const all = [s1, s2, third, wife];
     const plan = planAllocation({ reservations: all, rooms, options: opts(), today: TODAY });
     assert.equal(Object.keys(plan.unplaced).length, 1);
     const u1 = plan.units.find((u) => memberIds(u).includes(s1.id))!;
@@ -141,6 +198,7 @@ describe('AI allocation planner', () => {
     const refreshed = refreshPlan(edited, { reservations: all, rooms, options: opts(), today: TODAY });
     assert.equal(roomOf(refreshed, s2.id), roomOf(refreshed, s1.id));
     assert.ok(roomOf(refreshed, third.id));
+    assert.equal(roomOf(refreshed, wife.id), roomOf(refreshed, third.id));
     assert.notEqual(roomOf(refreshed, third.id), roomOf(refreshed, s1.id));
     assert.equal(Object.keys(refreshed.unplaced).length, 0);
   });
@@ -242,12 +300,11 @@ describe('AI allocation planner', () => {
       assert.notEqual(groups.get(b.id)!.key, groups.get(c.id)!.key);
     });
 
-    it('keeps people of different households out of each other\'s rooms', () => {
-      const ones = [1, 2, 3, 4].map((i) => guest({ family: `F-${i}`, hofId: `2030000${i}` }));
-      const plan = planAllocation({ reservations: ones, rooms: [room('Saifee', '101', 2), room('Saifee', '102', 2)], options: opts(), today: TODAY });
+    it('keeps a gent and a lady of different households out of each other\'s rooms', () => {
+      const ones = [guest({ family: 'F-1', hofId: '20300001' }), guest({ family: 'F-2', hofId: '20300002', gender: 'Female' })];
+      const plan = planAllocation({ reservations: ones, rooms: [room('Saifee', '101', 2)], options: opts(), today: TODAY });
       const used = ones.map((r) => roomOf(plan, r.id)).filter(Boolean);
-      assert.equal(used.length, 2);
-      assert.equal(new Set(used).size, 2);
+      assert.equal(used.length, 1);
     });
 
     it('takes the room that leaves the fewest empty beds over office and building habits', () => {

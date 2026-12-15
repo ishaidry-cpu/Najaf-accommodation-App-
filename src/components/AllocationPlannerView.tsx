@@ -441,7 +441,7 @@ export const AllocationPlannerView: React.FC<Props> = ({ reservations, rooms, us
         {showLearned && (
           <div className="border-t border-stone-200 p-4 sm:p-5 grid gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
             <ul className="space-y-3 text-sm leading-relaxed text-stone-700 max-w-[68ch]">
-              <Learned>Only one family (F-1, F-2 …) shares a room. Putting different families together is your call: pick a room marked "Share with" in the room list.</Learned>
+              <Learned>Families of one gender share a room to fill its beds, gents with gents and ladies with ladies, same surname first. Gents and ladies of different families never share unless you pick a room marked "Share with" in the room list.</Learned>
               <Learned>Families stay together in one room ({patterns.familiesTogetherPct}% of families). Bigger families are split by gender, with children staying with the women.</Learned>
               <Learned>Starred zaereen always stay in {STARRED_BUILDING} and are placed first. Their remarks decide the exact room, so check them.</Learned>
               <Learned>Each tour stays in one building ({patterns.toursOneBuildingPct}% of tours) and close together on the same floors.</Learned>
@@ -954,7 +954,7 @@ const RulesPanel: React.FC<{
             <li className="flex gap-2.5">
               <Check className="w-4 h-4 mt-1 shrink-0 text-brand-600" />
               <div className="min-w-0">
-                <span><span className={subject}>Saifee single-gender rooms</span> for single zaereen or one-gender family members. Different tours and families of the same gender may share; gents and ladies never mix.
+                <span><span className={subject}>Saifee single-gender rooms</span> for one or two zaereen of one gender. Different tours and families of the same gender may share; gents and ladies never mix. A family of gents and ladies is never split to fill them.
                   When they are full, gents go to Mohammedi{hasBuilding('Mohammedi') ? '' : ' (no Mohammedi rooms in the inventory yet)'} and ladies to Badri.</span>
                 <div className="mt-3 space-y-2">
                   {(['gents', 'ladies'] as const).map((key) => (
@@ -977,7 +977,7 @@ const RulesPanel: React.FC<{
               <span className={subject}>Amatullah Aai Saheba Trust</span>: {AMATULLAH_VENUES.join(' → ')}, each filled to the last bed (buffer included) before the next.
               Grouped by surname, not family number; different surnames share only to fill a room, gents with gents and ladies with ladies.
             </Learned>
-            <Learned><span className={subject}>Families stay together</span> in one room; a family is split only as a last resort, keeping gents and ladies apart and within room capacity.</Learned>
+            <Learned><span className={subject}>Families stay together</span> in one room, gents and ladies alike; a family is split only when no free room holds it, keeping gents and ladies apart and within room capacity.</Learned>
           </ul>
 
           <div className={`${panel} flex flex-col min-w-0 overflow-hidden lg:self-start`}>

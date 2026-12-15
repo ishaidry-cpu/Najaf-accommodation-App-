@@ -91,6 +91,8 @@ export interface PlanUnit {
   starred: boolean;
   /** Set when the family had to be split across rooms. */
   splitFrom?: string;
+  /** The planner split a family of gents and ladies: its parts never take the reserved gents and ladies rooms. */
+  splitFromMixed?: boolean;
   /** The user split this family; refreshing keeps the split. */
   userSplit?: boolean;
   /** These zaereen already have this room on another record for the same tour. */
@@ -458,10 +460,21 @@ export function unitGender(unit: Pick<PlanUnit, 'members'>): 'M' | 'F' | 'X' | '
   return set.size === 1 ? ([...set][0] as 'M' | 'F') : set.size ? 'X' : '';
 }
 
-/** Single zaereen, or one-gender family members, who may share Saifee's single-gender rooms with others of their gender. */
-export function genderEligible(unit: PlanUnit) {
+/**
+ * One-gender zaereen who may share a room with other families of their gender (never with the other gender):
+ * not starred guests, and not KUN HR or Amatullah Aai Saheba Trust, which have their own rooms and packing.
+ */
+export function sameGenderSharer(unit: PlanUnit) {
   const g = unitGender(unit);
-  return (g === 'M' || g === 'F') && unit.pax >= 1 && unit.pax <= 2 && !unit.starred && !isKunHr(unit.officeName) && !isAmatullah(unit.officeName);
+  return (g === 'M' || g === 'F') && unit.pax >= 1 && !unit.starred && !isKunHr(unit.officeName) && !isAmatullah(unit.officeName);
+}
+
+/**
+ * One or two zaereen of one gender, who may take Saifee's reserved gents or ladies rooms and share them with others
+ * of their gender. A family of gents and ladies the planner had to split is not: it is never split to fill them.
+ */
+export function genderEligible(unit: PlanUnit) {
+  return sameGenderSharer(unit) && unit.pax <= 2 && !(unit.splitFromMixed && !unit.userSplit);
 }
 
 const familyFields = (g: FamilyGroup) => ({ family: g.label, familyKey: g.key, ...(g.note ? { familyNote: g.note } : {}) });
@@ -499,6 +512,7 @@ export function splitUnit(unit: PlanUnit, parts = 2, firstBeds?: number): PlanUn
     pax: c.filter((m) => !m.infant).length,
     starred: c.some((m) => m.starred),
     splitFrom: unit.splitFrom || unit.key,
+    splitFromMixed: unit.splitFromMixed || unitGender(unit) === 'X',
   }));
 }
 
@@ -535,6 +549,8 @@ interface Stay {
   office: string;
   /** Who is in it, for surname grouping (Amatullah Aai Saheba Trust). */
   people?: { gender: string; surname: string; hof: string }[];
+  /** A starred guest: the planner never puts strangers with them. */
+  starred?: boolean;
 }
 
 class Occupancy {
@@ -553,7 +569,7 @@ class Occupancy {
         arrivalTime: stayTime(r, 'arrival'), departureTime: stayTime(r, 'departure'),
         pax: getReservationEffectivePax(r), tour: lower(r.tourRefNo), family: groupOf(groups, r).key,
         label: groupOf(groups, r).label || r.applicantName,
-        gender: isInfant(r) ? '' : genderLetter(r.gender), office: r.officeName || '',
+        gender: isInfant(r) ? '' : genderLetter(r.gender), office: r.officeName || '', starred: !!r.isSpecialGuest,
         people: isInfant(r) ? [] : [{ gender: genderLetter(r.gender), surname: lower(surnameOf(r.applicantName)), hof: lower(r.hofId) }],
       });
     }
@@ -581,7 +597,7 @@ function unitStay(unit: PlanUnit): Stay {
   return {
     arrival: unit.arrivalDate, departure: unit.departureDate, arrivalTime: unit.arrivalTime, departureTime: unit.departureTime,
     pax: unit.pax, tour: lower(unit.tourRefNo), family: unit.familyKey, label: unit.family, unitKey: unit.key,
-    gender: unitGender(unit), office: unit.officeName,
+    gender: unitGender(unit), office: unit.officeName, starred: unit.starred,
     people: unit.members.filter((m) => !m.infant).map((m) => ({ gender: genderLetter(m.gender), surname: lower(surnameOf(m.name)), hof: lower(m.hofId) })),
   };
 }
@@ -725,6 +741,9 @@ function applyRules(unit: PlanUnit, room: Room, ctx: Context, mode: Mode, sharin
     out.score -= 120;
     out.reasons.push(`${room.building} takes ${genderWord(ug)} when Saifee's ${genderWord(ug)} rooms are full`);
     out.clubWith = ug as 'M' | 'F';
+  } else if (!out.clubWith && sameGenderSharer(unit)) {
+    // Any other room: families of one gender may share it to fill its beds; gents and ladies never mix.
+    out.clubWith = ug as 'M' | 'F';
   }
 
   // Amatullah Aai Saheba Trust: Saifee, Badri, Mohammedi, Burhani, in that order.
@@ -782,9 +801,13 @@ function evaluate(unit: PlanUnit, room: Room, ctx: Context, mode: Mode = 'auto')
   const sharesWith = [...new Set(otherFamilies.map((s) => s.label))].join(', ');
   // Same-gender zaereen may share a gender room, and KUN HR zaereen their reserved rooms, across families and tours.
   const clubbed = otherFamilies.length > 0 && !!rule.clubWith &&
-    otherFamilies.every((s) => s.pax === 0 || (s.gender === rule.clubWith && (!rule.clubKunOnly || isKunHr(s.office))));
+    otherFamilies.every((s) => !s.starred && (s.pax === 0 || (s.gender === rule.clubWith && (!rule.clubKunOnly || isKunHr(s.office)))));
   if (clubbed) {
     reasons.push(rule.clubKunOnly ? `Shares with other KUN HR ${genderWord(rule.clubWith!)}` : `Shares with other ${genderWord(rule.clubWith!)} (same gender)`);
+    // Among same-gender rooms that fit as well, those with the same surname or tour come first.
+    const surnames = new Set(unit.members.map((m) => lower(surnameOf(m.name))).filter(Boolean));
+    if (otherFamilies.some((s) => s.people?.some((p) => p.surname && surnames.has(p.surname)))) { score -= 3; reasons.push('Same surname'); }
+    else if (otherFamilies.every((s) => s.tour === lower(unit.tourRefNo))) score -= 1;
   } else if (otherFamilies.length) {
     if (otherFamilies.some((s) => s.tour !== lower(unit.tourRefNo))) {
       if (!force) return reject('Occupied by another tour');

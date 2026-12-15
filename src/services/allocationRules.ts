@@ -5,9 +5,12 @@
  *  - KUN HR: Badri 103, 104, 203, 204 and 205 hold the big KUN HR group (20–22 pax) and Badri 107 the small one
  *    (5 pax). The planner gives them to no other office.
  *  - Burhani 409, 410 and G2 stay empty by default. They are used only after someone approves it in a prompt.
- *  - Saifee keeps a few 2-pax rooms for single-gender zaereen: gents (7th floor first) and ladies (1st floor
- *    first). Zaereen of the same gender from different tours or families may share them; gents and ladies never
- *    mix. When none is free, gents go to Mohammedi and ladies to Badri.
+ *  - Saifee keeps a few 2-pax rooms for one or two zaereen of one gender: gents (7th floor first) and ladies (1st
+ *    floor first). Zaereen of the same gender from different tours or families may share them; gents and ladies
+ *    never mix. When none is free, gents go to Mohammedi and ladies to Badri. A family of gents and ladies stays
+ *    together in a family room and is never split to fill them.
+ *  - Any other room: families of one gender may share it to fill its beds (same surname first); gents and ladies
+ *    of different families never share.
  *  - Amatullah Aai Saheba Trust: Saifee, then Badri, then Mohammedi, then Burhani; rooms filled to the last
  *    bed including buffer; grouped by surname instead of family number (see allocationPlanner).
  *

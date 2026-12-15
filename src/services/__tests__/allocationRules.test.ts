@@ -125,10 +125,10 @@ describe('Saifee single-gender rooms', () => {
   it('never puts a mixed family in a single-gender room', () => {
     const couple = [guest({ family: 'F-1' }), guest({ family: 'F-1', gender: 'Female' })];
     const only = [saifee[0], saifee[3]];
-    // With nothing else free the family is split as a last resort, gents and ladies apart.
+    // Not even split as a last resort: a family of gents and ladies is never split to fill the reserved rooms.
     const plan = planAllocation({ reservations: couple, rooms: only, options: opts({ rules: withGender }), today: TODAY });
-    assert.equal(roomOf(plan, couple[0].id), 'Saifee 701');
-    assert.equal(roomOf(plan, couple[1].id), 'Saifee 101');
+    assert.equal(roomOf(plan, couple[0].id), null);
+    assert.equal(roomOf(plan, couple[1].id), null);
     // Together, no single-gender room can be chosen for them, even by hand.
     const unit = collectUnits(couple, opts(), TODAY)[0];
     const options = roomOptionsFor(unit, { ...plan, units: [unit], assignments: { [unit.key]: null } }, couple, only, learnPatterns(couple, only));
