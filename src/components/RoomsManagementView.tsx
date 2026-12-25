@@ -19,6 +19,7 @@ import { RoomEditModal, formatDay, segBtn, segTrack } from './RoomSpecFields';
 import { SwitchRoomTarget } from './SwitchRoomModal';
 import { PageHeader, btn, btnSm, card, chip, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle } from './ui';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { entryMark } from '../utils/entryOrigin';
 
 /** Card actions sit in a tight row: slightly narrower padding, and a full 40px target on phones. */
 const cardBtn = 'px-2! max-sm:h-10';
@@ -345,7 +346,7 @@ export const RoomsManagementView: React.FC<RoomsManagementViewProps> = ({
 
                 {/* Who is in the room on the check date */}
                 {currentBooking && !isBlocked && (
-                  <div className="mt-2 pt-2 border-t border-stone-200 min-w-0">
+                  <div className={`mt-2 pt-2 border-t border-stone-200 min-w-0 ${entryMark(currentBooking).tint && `${entryMark(currentBooking).tint} px-2 pb-2`}`} title={entryMark(currentBooking).title}>
                     <div className="text-sm font-semibold text-stone-900 truncate" title={currentBooking.applicantName}>
                       {currentBooking.applicantName}
                     </div>
@@ -517,7 +518,7 @@ export const RoomsManagementView: React.FC<RoomsManagementViewProps> = ({
                     </div>
                     <ul className="mt-2 divide-y divide-stone-200">
                       {occupantsOnDate.map((occ) => (
-                        <li key={occ.id} className="py-2.5 flex items-center justify-between gap-3">
+                        <li key={occ.id} title={entryMark(occ).title} className={`py-2.5 flex items-center justify-between gap-3 ${entryMark(occ).tint && `${entryMark(occ).tint} px-2`}`}>
                           <div className="min-w-0">
                             <div className="text-sm font-semibold text-stone-900 truncate">{occ.applicantName}</div>
                             <div className="text-[13px] text-stone-600">

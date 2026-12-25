@@ -63,8 +63,9 @@ function saveChanges(input: unknown) {
           if (collection === 'reservations') {
             const stay = row as StoredReservation;
             const until = expiry(stay);
-            // Hide only this stay, with the dates NKERP gave it. If NKERP later moves it, it comes back.
-            if (Number.isFinite(until)) deleted[removalKey(stay)] = { until, dates: stay.nkerpDates ?? stayDates(stay),
+            // Hide only this stay, with the dates NKERP gave it. If NKERP later moves it, it comes back. A stay
+            // already gone from NKERP needs no hiding: if NKERP lists it again, it is imported again.
+            if (Number.isFinite(until) && !stay.nkerpDeletedAt) deleted[removalKey(stay)] = { until, dates: stay.nkerpDates ?? stayDates(stay),
               its: stay.itsId, name: stay.applicantName, tour: stay.tourRefNo,
               arrival: stay.arrivalDateTime || stay.arrivalDate, departure: stay.departureDateTime || stay.departureDate,
               deletedAt: new Date().toISOString() };
@@ -76,7 +77,7 @@ function saveChanges(input: unknown) {
         const existing = row as unknown as Record<string,unknown> | undefined;
         const next = {...row};
         for (const [key,value] of Object.entries(after)) {
-          if (['id','localFields','nkerpBaseline','arrivalTravel','departureTravel','createdAt','updatedAt','__proto__','constructor','prototype'].includes(key)) continue;
+          if (['id','localFields','nkerpBaseline','nkerpDates','nkerpDeletedAt','arrivalTravel','departureTravel','createdAt','updatedAt','__proto__','constructor','prototype'].includes(key)) continue;
           if (existing && !isDeepStrictEqual(existing[key] ?? null,before?.[key] ?? null) &&
               !isDeepStrictEqual(existing[key] ?? null,value)) throw new SaveConflict('This record changed. Reload the latest values and retry.');
           Object.assign(next,{[key]:value === null ? undefined : value});

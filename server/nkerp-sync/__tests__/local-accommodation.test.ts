@@ -25,7 +25,7 @@ test('preserves room inventory, allocates persistent local records, and keeps re
   assert.deepEqual(rooms().reduce<Record<string,number>>((out,r) => {
     out[r.building] = (out[r.building] || 0)+1; return out;
   },{}),{Saifee:70,Burhani:44,Badri:6});
-  const first = {...source('A'), building:'Burhani', roomNumber:'101', isSpecialGuest:true, localFields:['roomNumber','building']};
+  const first = {...source('A'), building:'Burhani', roomNumber:'101', nkerpBaseline:{building:'',roomNumber:''}, isSpecialGuest:true, localFields:['roomNumber','building']};
   const second = source('B');
   assert.equal(isDuplicateReservation(first,second),false);
   assert.equal(isDuplicateReservation(first,{...first,id:'new',roomNumber:'102'}),true);

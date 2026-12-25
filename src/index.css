@@ -134,6 +134,10 @@
   --color-orange-900: #532b16;
   --color-orange-950: #2d1509;
 
+  /* Where an entry comes from: deleted from NKERP (light pink), made in this portal (light blue). */
+  --color-entry-deleted: #fbdbe6;
+  --color-entry-manual: #d8e9fa;
+
   --color-rose-50: #fbf0ee;
   --color-rose-100: #f6dcd8;
   --color-rose-200: #edbab3;

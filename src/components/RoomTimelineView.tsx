@@ -35,6 +35,7 @@ import { btn, btnSm, card, chip, field, fieldLabel, fieldSm, modalCard, modalClo
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
 import { RoomDepartures, arrivalTimeOf, departureTimeOf, formatStay, shortTour, sortByDeparture } from './RoomDepartures';
 import { TravelDetails } from './TravelDetails';
+import { entryMark } from '../utils/entryOrigin';
 
 /** Toolbar controls grow to a full 40px touch target on phones. */
 const tap = 'max-sm:h-10';
@@ -1526,7 +1527,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                       <RoomDepartures occupants={bList} selectedDate={todayStr} isToday />
                       <ul className="mt-3 divide-y divide-stone-200 border-y border-stone-200">
                         {bList.map((res) => (
-                          <li key={res.id} className="py-2.5">
+                          <li key={res.id} title={entryMark(res).title} className={`py-2.5 ${entryMark(res).tint && `${entryMark(res).tint} px-2`}`}>
                             <div className="text-sm font-medium text-stone-950">
                               {res.applicantName}
                               <span className="font-normal text-stone-500 tabular-nums"> · {res.itsId ? `ITS ${res.itsId}` : 'No ITS'}</span>

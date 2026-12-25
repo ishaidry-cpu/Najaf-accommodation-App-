@@ -164,6 +164,10 @@ export interface Reservation {
   // Tick button in the end to note if room allocation is uploaded on main portal:
   isUploadedToPortal: boolean; // true = uploaded / ticked, false = pending
 
+  // Where the entry comes from (set by the server only, see entryMark):
+  nkerpBaseline?: { building: string; roomNumber: string }; // The room NKERP last reported; absent = made in this portal
+  nkerpDeletedAt?: string;  // When NKERP stopped listing a stay that came from it
+
   // Backwards compatibility helpers:
   familyNumber?: string;    // synced with family
   familyNo?: string;        // synced with family

@@ -15,6 +15,7 @@ import {
 } from '../allocationRules';
 import { checkRoomAllotmentAvailability } from '../storage';
 import { oneRowPerIts } from '../../utils/deduplication';
+import { entryOrigin } from '../../utils/entryOrigin';
 
 const TODAY = '2026-11-21';
 const rules = (o: Partial<PlannerRules> = {}): PlannerRules => ({ instructions: [], genderRooms: { gents: 0, ladies: 0 }, ...o });
@@ -229,17 +230,27 @@ describe('planner instructions (chat box)', () => {
 });
 
 describe('Zaereen page: one row per ITS', () => {
+  const nkerpBaseline = { building: '', roomNumber: '' };
   it('shows the stay covering today, else the next one, and notes the others', () => {
-    const past = guest({ itsId: '700', arrivalDate: '2026-11-10', departureDate: '2026-11-15' });
-    const now = guest({ itsId: '700', arrivalDate: '2026-11-20', departureDate: '2026-11-24', building: 'Burhani', roomNumber: '305' });
-    const next = guest({ itsId: '700', arrivalDate: '2026-12-01', departureDate: '2026-12-05' });
-    const other = guest({ itsId: '701' });
+    const past = guest({ nkerpBaseline, itsId: '700', arrivalDate: '2026-11-10', departureDate: '2026-11-15' });
+    const now = guest({ nkerpBaseline, itsId: '700', arrivalDate: '2026-11-20', departureDate: '2026-11-24', building: 'Burhani', roomNumber: '305' });
+    const next = guest({ nkerpBaseline, itsId: '700', arrivalDate: '2026-12-01', departureDate: '2026-12-05' });
+    const other = guest({ nkerpBaseline, itsId: '701' });
     const { rows, others } = oneRowPerIts([past, next, now, other], TODAY);
     assert.deepEqual(rows.map((r) => r.id), [now.id, other.id]);
     assert.deepEqual(others.get(now.id)!.map((r) => r.id), [past.id, next.id]);
 
     const upcoming = oneRowPerIts([past, next], TODAY);
     assert.deepEqual(upcoming.rows.map((r) => r.id), [next.id]);
+  });
+
+  it('gives an entry deleted from NKERP or made in the portal its own row, so its colour shows', () => {
+    const now = guest({ nkerpBaseline, itsId: '700', arrivalDate: '2026-11-20', departureDate: '2026-11-24' });
+    const gone = guest({ nkerpBaseline, nkerpDeletedAt: '2026-11-19T00:00:00Z', itsId: '700', arrivalDate: '2026-11-10', departureDate: '2026-11-15' });
+    const manual = guest({ itsId: '700', arrivalDate: '2026-12-01', departureDate: '2026-12-05' });
+    const { rows, others } = oneRowPerIts([now, gone, manual], TODAY);
+    assert.deepEqual(rows.map(entryOrigin), ['nkerp', 'deleted', 'manual']);
+    assert.equal(others.size, 0);
   });
 });
 

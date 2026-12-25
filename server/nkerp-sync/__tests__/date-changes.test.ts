@@ -44,27 +44,91 @@ test('a stay NKERP moves to dates that do not overlap updates the saved stay ins
     [saved.id, '2026-11-28', '2026-12-02', '08:00 AM', '305']);
 }));
 
-test('an outdated copy of a moved stay is removed when NKERP lists the guest only on the new dates', () => withStore(localStore, () => {
+const flagged = () => (guests() as StoredReservation[]).filter(r => r.nkerpDeletedAt).map(r => r.itsId+' '+r.arrivalDate);
+
+test('a stay deleted in NKERP is kept and marked, and the mark goes once NKERP lists it again', () => withStore(localStore, () => {
   reset();
-  const old = { ...nkerp('2', '2026-11-22T11:00:00', '2026-11-24T19:00:00'), allocationObservedOnly: true };
-  const moved = { ...nkerp('2', '2026-11-28T11:00:00', '2026-12-02T19:00:00'), allocationObservedOnly: true };
-  write('reservations', [old, moved]);
-  reconcileNkerp([nkerp('2', '2026-11-28T11:00:00', '2026-12-02T19:00:00')], now);
-  assert.deepEqual(guests().map(r => r.arrivalDate), ['2026-11-28']);
+  const a = nkerp('1', '2026-11-22T11:00:00', '2026-11-24T19:00:00', '203');
+  const b = nkerp('2', '2026-11-22T11:00:00', '2026-11-24T19:00:00');
+  reconcileNkerp([a, b], now);
+  assert.deepEqual(flagged(), []);
+  assert.equal(reconcileNkerp([b], now).changed, 1);
+  assert.deepEqual([guests().length, flagged()], [2, ['1 2026-11-22']]);
+  assert.equal(guests().find(r => r.itsId === '1')?.roomNumber, '203');
+  assert.equal(reconcileNkerp([b], now).changed, 0);
+  reconcileNkerp([a, b], now);
+  assert.deepEqual([guests().length, flagged()], [2, []]);
+  // An empty answer is not a deletion of everyone.
+  assert.equal(reconcileNkerp([], now).changed, 0);
 }));
 
-test("an outdated copy keeps a room the guest's current stay doesn't have, and goes once the current stay has one", () => withStore(localStore, () => {
+test('one of two stays on a tour deleted in NKERP is kept and marked, with or without a room', () => withStore(localStore, () => {
   reset();
-  const old = { ...nkerp('7', '2026-11-22T11:00:00', '2026-11-24T19:00:00'), building: 'Burhani', roomNumber: '203',
-    allocationObservedOnly: false, localFields: ['building','roomNumber'] };
-  const moved = { ...nkerp('7', '2026-11-28T11:00:00', '2026-12-02T19:00:00'), allocationObservedOnly: true };
-  write('reservations', [old, moved]);
-  reconcileNkerp([nkerp('7', '2026-11-28T11:00:00', '2026-12-02T19:00:00')], now);
-  assert.equal(guests().length, 2);
-  write('reservations', [old, { ...moved, building: 'Burhani', roomNumber: '305', localFields: ['building','roomNumber'] }]);
-  reconcileNkerp([nkerp('7', '2026-11-28T11:00:00', '2026-12-02T19:00:00')], now);
-  assert.deepEqual(guests().map(r => r.roomNumber), ['305']);
+  const first = nkerp('2', '2026-11-22T11:00:00', '2026-11-24T19:00:00');
+  const second = nkerp('2', '2026-11-28T11:00:00', '2026-12-02T19:00:00', '305');
+  reconcileNkerp([first, second], now);
+  reconcileNkerp([second], now);
+  assert.deepEqual([guests().length, flagged()], [2, ['2 2026-11-22']]);
 }));
+
+test('a stay past NKERP\'s own departure window is not marked, though the app keeps it until 8:00 AM', () => withStore(localStore, () => {
+  reset();
+  const ends = nkerp('8', '2026-11-20T11:00:00', '2026-11-22T01:00:00');
+  const other = nkerp('9', '2026-11-22T11:00:00', '2026-11-30T19:00:00');
+  reconcileNkerp([ends, other], now);
+  reconcileNkerp([other], Date.parse('2026-11-25T05:00:00+03:00'));
+  assert.deepEqual([guests().length, flagged()], [2, []]);
+}));
+
+test('entries made in the portal are never marked, moved, overwritten or removed by a pull', async () => {
+  await withStore(localStore, async () => {
+    reset();
+    const { nkerpBaseline: _, ...typed } = { ...nkerp('3', '2099-11-22T11:00:00', '2099-11-24T19:00:00'), id: 'b2a-1', category: 'B to A',
+      building: 'Saifee', roomNumber: '305', departureDate: '2099-11-26' };
+    // The browser cannot claim an entry came from NKERP.
+    const saved = await call('/api/changes', { collection: 'reservations', changes: [{ id: 'b2a-1', before: null,
+      after: { ...typed, nkerpBaseline: { building: '', roomNumber: '' }, nkerpDeletedAt: 'x', nkerpDates: 'x' } }] });
+    assert.equal(saved.status, 200);
+    const entry = () => (guests() as StoredReservation[]).find(r => r.id === 'b2a-1')!;
+    const before = entry();
+    assert.deepEqual([before.nkerpBaseline, before.nkerpDeletedAt, before.nkerpDates], [undefined, undefined, undefined]);
+    // NKERP lists nothing for the guest, then the same guest and tour on other dates.
+    reconcileNkerp([nkerp('4', '2099-11-22T11:00:00', '2099-11-24T19:00:00')], now);
+    reconcileNkerp([nkerp('3', '2099-11-28T11:00:00', '2099-12-02T19:00:00')], now);
+    assert.deepEqual(entry(), before);
+    assert.equal(guests().length, 3);
+    // NKERP lists that very stay: now an NKERP entry, with everything the admin typed.
+    reconcileNkerp([nkerp('3', '2099-11-22T11:00:00', '2099-11-24T19:00:00')], now);
+    assert.ok(entry().nkerpBaseline);
+    assert.deepEqual([entry().departureDate, entry().roomNumber, entry().category], ['2099-11-26', '305', 'B to A']);
+  });
+});
+
+test('a pull never writes a moved NKERP stay over a portal entry for the same guest and day', () => withStore(localStore, () => {
+  reset();
+  const { nkerpBaseline: _, ...manual } = { ...nkerp('5', '2026-11-28T11:00:00', '2026-11-30T19:00:00'), id: 'res-1' };
+  const linked = { ...nkerp('5', '2026-11-28T11:00:00', '2026-11-30T19:00:00'), id: 'nkerp-x', localFields: ['arrivalDate'],
+    nkerpDates: '["2026-11-22","11:00","2026-11-30","19:00"]' };
+  write('reservations', [manual, linked]);
+  reconcileNkerp([nkerp('5', '2026-11-22T11:00:00', '2026-11-30T19:00:00')], now);
+  assert.deepEqual(guests().map(r => r.id).sort(), ['nkerp-x', 'res-1']);
+}));
+
+test('a marked stay the admin deletes goes for good, and is imported again if NKERP lists it again', async () => {
+  await withStore(localStore, async () => {
+    reset();
+    const gone = nkerp('6', '2026-11-22T11:00:00', '2026-11-24T19:00:00');
+    const other = nkerp('7', '2026-11-22T11:00:00', '2026-11-24T19:00:00');
+    reconcileNkerp([gone, other], now);
+    reconcileNkerp([other], now);
+    const row = guests().find(r => r.itsId === '6')!;
+    await call('/api/changes', { collection: 'reservations', changes: [{ id: row.id, before: row, after: null }] });
+    reconcileNkerp([other], now);
+    assert.deepEqual(guests().map(r => r.itsId), ['7']);
+    reconcileNkerp([gone, other], now);
+    assert.equal(guests().length, 2);
+  });
+});
 
 test("NKERP's new dates replace an earlier date edit in the app; an unchanged NKERP date keeps the edit", () => withStore(localStore, () => {
   reset();

@@ -13,7 +13,6 @@ import { photoStore, prunePhotos } from './nkerp-photos.js';
 import { prioritizeTravel, readTravel, reconcileTravel, travelEndpoints, travelRequests } from './nkerp-travel.js';
 
 export interface StoredReservation extends Reservation {
-  nkerpBaseline?: { building: string; roomNumber: string };
   /** The stay's dates as NKERP last reported them (see stayDates). */
   nkerpDates?: string;
   localFields?: string[];
@@ -77,6 +76,7 @@ export function isDeleted(entry: Removal | undefined, source: Reservation, now =
 
 /** NKERP changed this stay's dates since the app last saw them. */
 function nkerpMoved(previous: StoredReservation, source: StoredReservation) {
+  if (!previous.nkerpBaseline) return false;   // made in the portal: its dates are the admin's
   if (previous.nkerpDates) return previous.nkerpDates !== stayDates(source);
   // Saved before the app kept NKERP's dates: a different day is a move, a different time may be a local edit.
   const days = (r: Reservation) => [parseArrival(r.arrivalDate) || r.arrivalDate, parseArrival(r.departureDate) || r.departureDate].join();
@@ -84,13 +84,14 @@ function nkerpMoved(previous: StoredReservation, source: StoredReservation) {
 }
 
 /**
- * An outdated copy of a moved stay is kept only when it holds something the app would otherwise lose: a room
- * the guest's current stay doesn't have yet, a star, a B to A shift or money given.
+ * NKERP stops reporting a stay once its own departure is three days past, which is not a deletion. The app may
+ * hold a later departure (8:00 AM, or one edited here), so this goes by NKERP's dates.
+ * shortcut: a stay over 45 days into its tour also leaves NKERP's tour search (see collectNkerp) and would read as
+ * deleted; widen that search if stays ever get that long.
  */
-function keepOutdatedCopy(stale: StoredReservation, currentStays: StoredReservation[]) {
-  if (stale.isSpecialGuest || stale.shiftToCategoryA || stale.moneyGiven === 'Yes' || stale.id.startsWith('b2a-') ||
-      /b to a/i.test(stale.category || '')) return true;
-  return Boolean(String(stale.roomNumber || '').trim()) && !currentStays.some(r => String(r.roomNumber || '').trim());
+function nkerpWindowOver(r: StoredReservation, now: number) {
+  const [, , departureDate, departureTime] = JSON.parse(r.nkerpDates ?? stayDates(r));
+  return expiry({ departureDate, departureTime }) <= now;
 }
 
 const overlaps = (a: Reservation, b: Reservation) => a.arrivalDate <= b.departureDate && b.arrivalDate <= a.departureDate;
@@ -151,13 +152,13 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
       storedByPerson.delete(byName);
     }
     const matches: [StoredReservation, StoredReservation | undefined][] = [];
-    const stale: StoredReservation[] = [];
     for (const [person, sources] of sourcesByPerson) {
       const keys = new Set(sources.map(stayKey));
       const unmatched = (storedByPerson.get(person) || []).filter(r => !keys.has(stayKey(r)));
       const moved = sources.filter(r => !current.has(stayKey(r)));
       for (const source of sources) if (current.has(stayKey(source))) matches.push([source, current.get(stayKey(source))]);
-      const pairs = moved.flatMap(source => unmatched.map(stored => ({source, stored,
+      // A stay made in the portal is only ever the NKERP stay of the same arrival day, never one that moved.
+      const pairs = moved.flatMap(source => unmatched.filter(r => r.nkerpBaseline || r.arrivalDate === source.arrivalDate).map(stored => ({source, stored,
         rank: (overlaps(source, stored) ? 0 : 1e15) + daysApart(source, stored)})))
         .sort((a, b) => a.rank - b.rank);
       const used = new Set<StoredReservation>();
@@ -167,22 +168,23 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
         matches.push([source, stored]);
       }
       for (const source of moved) if (!used.has(source)) matches.push([source, undefined]);
-      // NKERP lists this guest on this tour, but not this stay: an outdated copy of a moved stay.
-      for (const stored of unmatched) if (!used.has(stored)) stale.push(stored);
     }
 
     let changed = 0;
-    for (const stored of stale) {
-      const person = byTourGuest(stored);
-      const stays = matches.filter(([source]) => byTourGuest(source) === person).map(([source, previous]) => previous ?? source);
-      if (keepOutdatedCopy(stored, stays)) continue;
-      current.delete(keyOf.get(stored) ?? stayKey(stored));
+    // Stays that came from NKERP and are gone from it are marked, never removed: an admin decides. An empty
+    // answer from NKERP says nothing about any one stay.
+    const reported = new Set(incoming.map(stayKey));
+    const matched = new Set(matches.map(([, previous]) => previous));
+    if (incoming.length) for (const [key, r] of current) {
+      if (!r.nkerpBaseline || r.nkerpDeletedAt || matched.has(r) || reported.has(stayKey(r)) || nkerpWindowOver(r, now)) continue;
+      current.set(key, {...r, nkerpDeletedAt: stamp});
       changed++;
     }
     for (const [source, previous] of matches) {
       const merged: StoredReservation = previous ? {...previous} : {...source, allocationObservedOnly: true, createdAt: stamp};
       const person = byTourGuest(source);
       if (previous) {
+        delete merged.nkerpDeletedAt;
         // NKERP's latest dates win over an earlier edit in the app once NKERP changes them.
         const localFields = nkerpMoved(previous, source) ? previous.localFields?.filter(f => !isDateField(f)) : previous.localFields;
         if (localFields) merged.localFields = localFields;
@@ -212,7 +214,8 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
       if (JSON.stringify(previous) !== JSON.stringify(merged)) {
         merged.updatedAt = stamp;
         if (previous) current.delete(keyOf.get(previous) ?? stayKey(previous));
-        current.set(stayKey(merged), merged);
+        const key = stayKey(merged);
+        current.set(current.has(key) ? merged.id : key, merged);   // never over another record of that stay
         changed++;
       }
     }

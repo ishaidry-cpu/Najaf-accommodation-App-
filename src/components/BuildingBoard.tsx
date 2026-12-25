@@ -88,7 +88,7 @@ const FILTER_PHRASE: Record<BoardFilter, string> = {
 };
 
 /** A legend entry that doubles as a filter: quiet until chosen, then raised like a pressed chip. */
-const legendBtn = (on: boolean) =>
+export const legendBtn = (on: boolean) =>
   `inline-flex items-center gap-1.5 -mx-1.5 px-1.5 h-7 max-lg:h-10 rounded-md cursor-pointer transition ${
     on ? 'bg-stone-900 text-white [&>span:last-child]:text-stone-300' : 'hover:bg-stone-100'
   }`;

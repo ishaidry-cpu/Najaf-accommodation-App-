@@ -59,6 +59,7 @@ import {
 } from './ui';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, departureMoment, hasLeft } from '../services/stayTimes';
 import { familyGroups, groupOf } from '../utils/familyGroups';
+import { entryMark } from '../utils/entryOrigin';
 
 /* ------------------------------------------------------------------ */
 /* Display helpers. They only change how a value reads on screen.      */
@@ -817,7 +818,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           (mobileQuickMatches.length > 0 ? (
             <ul className="mt-3 max-h-[26rem] overflow-y-auto divide-y divide-stone-200 border-t border-stone-200">
               {mobileQuickMatches.map((res) => (
-                <li key={res.id} className="py-3">
+                <li key={res.id} title={entryMark(res).title} className={`py-3 ${entryMark(res).tint && `${entryMark(res).tint} px-2`}`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-stone-950">
@@ -1424,7 +1425,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
                       <p className="mt-1.5 text-[13px] leading-relaxed text-stone-800">
                         {famItem.members.map((m, mIdx) => (
-                          <span key={m.id} className="inline-block mr-1.5" title={m.isSpecialGuest ? m.specialRemarks || 'Special guest' : undefined}>
+                          <span key={m.id} className={`inline-block mr-1.5 ${entryMark(m).tint && `${entryMark(m).tint} rounded px-1`}`} title={m.isSpecialGuest ? m.specialRemarks || 'Special guest' : entryMark(m).title}>
                             {m.isSpecialGuest && (
                               <Star aria-label="Starred" className="inline-block w-3.5 h-3.5 mr-1 -mt-0.5 text-gold-500 fill-gold-400" />
                             )}
@@ -1665,7 +1666,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             (r) => !memberVacantSet.has(r.roomNumber) && r.roomNumber !== m.roomNumber
                           );
                           return (
-                            <li key={m.id} className="py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+                            <li key={m.id} title={entryMark(m).title} className={`py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 ${entryMark(m).tint && `${entryMark(m).tint} px-2`}`}>
                               <div className="flex items-start gap-1 min-w-0">
                                 <button
                                   type="button"
@@ -1879,7 +1880,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {arrivalsOnDate.length > 0 ? (
             <ul className="border-t border-stone-200 divide-y divide-stone-200 max-h-[26rem] overflow-y-auto">
               {arrivalsOnDate.map((res) => (
-                <li key={res.id} className="px-4 sm:px-5 py-2.5 hover:bg-stone-50">
+                <li key={res.id} title={entryMark(res).title} className={`px-4 sm:px-5 py-2.5 ${entryMark(res).tint || 'hover:bg-stone-50'}`}>
                   <div className="flex items-center justify-between gap-3">
                     <span className="min-w-0 truncate text-sm font-medium text-stone-950">{res.applicantName}</span>
                     {res.roomNumber ? (
@@ -1932,7 +1933,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           {departuresOnDate.length > 0 ? (
             <ul className="border-t border-stone-200 divide-y divide-stone-200 max-h-[26rem] overflow-y-auto">
               {departuresOnDate.map((res) => (
-                <li key={res.id} className="px-4 sm:px-5 py-2.5 hover:bg-stone-50">
+                <li key={res.id} title={entryMark(res).title} className={`px-4 sm:px-5 py-2.5 ${entryMark(res).tint || 'hover:bg-stone-50'}`}>
                   <div className="flex items-center justify-between gap-3">
                     <span className="min-w-0 truncate text-sm font-medium text-stone-950">{res.applicantName}</span>
                     <span className="shrink-0 text-[13px] font-bold text-stone-950 tabular-nums">
@@ -2056,7 +2057,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       <RoomDepartures occupants={state.occupants} selectedDate={selectedDate} isToday={isToday} />
                       <ul className="mt-3 divide-y divide-stone-200 border-y border-stone-200">
                         {sortByDeparture(state.occupants).map((booking: Reservation) => (
-                          <li key={booking.id} className="py-2.5 flex items-start justify-between gap-3">
+                          <li key={booking.id} title={entryMark(booking).title} className={`py-2.5 flex items-start justify-between gap-3 ${entryMark(booking).tint && `${entryMark(booking).tint} px-2`}`}>
                             <div className="min-w-0 flex-1">
                               <div className="text-sm font-medium text-stone-950">
                                 {booking.applicantName}

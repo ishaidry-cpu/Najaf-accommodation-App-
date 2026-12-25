@@ -1,4 +1,5 @@
 import { Reservation } from '../types';
+import { entryOrigin } from './entryOrigin';
 
 /**
  * Normalizes an ITS ID string:
@@ -223,7 +224,8 @@ export function deduplicateReservationList(reservations: Reservation[]): Reserva
  * One row per ITS for the Zaereen page. NKERP lists some zaereen more than once: a stay split around a room
  * change, an arrival date that moved, or a later trip. The row shown is the stay that matters now: the one
  * covering today, else the next one to arrive, else the latest. `others` maps each shown row to the records it
- * hides, so the row can say so. Records without an ITS ID are always shown.
+ * hides, so the row can say so. Records without an ITS ID, deleted from NKERP or made in the portal are always
+ * shown: their colour cannot be seen behind another row.
  */
 export function oneRowPerIts(list: Reservation[], today: string): { rows: Reservation[]; others: Map<string, Reservation[]> } {
   const day = (v?: string) => String(v || '').slice(0, 10);
@@ -247,10 +249,11 @@ export function oneRowPerIts(list: Reservation[], today: string): { rows: Reserv
     if (nk(a) !== nk(b)) return nk(a) > nk(b);
     return String(a.updatedAt || '') > String(b.updatedAt || '');
   };
+  const itsOf = (r: Reservation) => (entryOrigin(r) === 'nkerp' ? normalizeItsId(r.itsId) : '');
   const best = new Map<string, Reservation>();
   const all = new Map<string, Reservation[]>();
   for (const r of list) {
-    const its = normalizeItsId(r.itsId);
+    const its = itsOf(r);
     if (!its) continue;
     all.set(its, [...(all.get(its) || []), r]);
     const current = best.get(its);
@@ -258,7 +261,7 @@ export function oneRowPerIts(list: Reservation[], today: string): { rows: Reserv
   }
   const others = new Map<string, Reservation[]>();
   const rows = list.filter((r) => {
-    const its = normalizeItsId(r.itsId);
+    const its = itsOf(r);
     if (!its) return true;
     if (best.get(its) !== r) return false;
     const rest = all.get(its)!.filter((x) => x !== r);

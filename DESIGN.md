@@ -28,6 +28,7 @@ Every Tailwind colour family is retuned in `@theme`; use the family names, never
 | `blue` | Arriving / information | New arrivals, informational notes. (`sky`, `cyan`, `indigo` map here.) |
 | `purple` | Special handling | Same-day turnover. (`violet`, `fuchsia` map here.) |
 | `orange` | Has space / late | A room occupied with places left (Overview rooms). Otherwise rare: late, overdue. |
+| `entry-deleted` / `entry-manual` | Where an entry comes from | Light pink: deleted from NKERP. Light blue: made in this portal. Row backgrounds only, through `entryMark` (`src/utils/entryOrigin.ts`); they win over the hover and selected tints. |
 
 Rules:
 - Surfaces: page ground is `bg-canvas`; cards are `bg-white`; an inset inside a card is `bg-stone-50`. `white`

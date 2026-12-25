@@ -24,6 +24,7 @@ import {
   getDistinctBuildings,
 } from '../services/storage';
 import { normalizeItsId } from '../utils/deduplication';
+import { entryMark } from '../utils/entryOrigin';
 import { parseBulkTourPaste } from '../utils/itsPasteParser';
 import {
   PageHeader, btn, btnDanger, btnSm, card, chip, field, fieldLabel, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel,
@@ -701,7 +702,7 @@ export const CategoryUpgradeView: React.FC<CategoryUpgradeViewProps> = ({
           {filteredAndSortedRequests.length > 0 ? (
             <ul className="divide-y divide-stone-200">
               {filteredAndSortedRequests.map((res) => (
-                <li key={res.id} className="px-4 py-3.5">
+                <li key={res.id} title={entryMark(res).title} className={`px-4 py-3.5 ${entryMark(res).tint}`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="text-[15px] font-semibold leading-snug text-stone-950">{res.applicantName}</h3>
@@ -780,7 +781,7 @@ export const CategoryUpgradeView: React.FC<CategoryUpgradeViewProps> = ({
             <tbody className="divide-y divide-stone-200 text-stone-900">
               {filteredAndSortedRequests.length > 0 ? (
                 filteredAndSortedRequests.map((res) => (
-                  <tr key={res.id} className="hover:bg-stone-50 transition align-top">
+                  <tr key={res.id} title={entryMark(res).title} className={`${entryMark(res).tint || 'hover:bg-stone-50'} transition align-top`}>
                     <td className="py-3 pl-5 pr-3 font-bold text-stone-950 tabular-nums whitespace-nowrap">{res.itsId || 'No ITS'}</td>
 
                     <td className="py-3 px-3 min-w-[11rem]">

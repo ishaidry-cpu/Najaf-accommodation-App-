@@ -70,6 +70,8 @@ import { generateAdministrativePdf } from '../services/pdfExport';
 import { hasDeparturePassed48Hours, getDepartureElapsedHours } from '../utils/turnoverTiming';
 import { ZairPhoto, photoUrl, type PhotoIndex } from './ZairPhoto';
 import { oneRowPerIts } from '../utils/deduplication';
+import { entryMark, entryOrigin, type EntryOrigin } from '../utils/entryOrigin';
+import { legendBtn } from './BuildingBoard';
 import { HiddenStaysModal } from './HiddenStaysModal';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, normalizeTime, timeOptionsWith } from '../services/stayTimes';
 import { TravelDetails, stayDay } from './TravelDetails';
@@ -390,6 +392,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [buildingFilter, setBuildingFilter] = useState('ALL');
   const [portalUploadFilter, setPortalUploadFilter] = useState('ALL');
+  const [originFilter, setOriginFilter] = useState<EntryOrigin | 'ALL'>('ALL');
   const [arrivalDateFilter, setArrivalDateFilter] = useState('ALL');
 
   // Only one layout is built at a time: the table from the md breakpoint up, the block list on phones.
@@ -515,6 +518,8 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
         if (res.isUploadedToPortal !== isUp) return false;
       }
 
+      if (originFilter !== 'ALL' && entryOrigin(res) !== originFilter) return false;
+
       // Arrival Date Filter (Prompt: "I want the downloaded pdf of the date of arrival I have chosen")
       if (arrivalDateFilter !== 'ALL') {
         const arr = normalizeDate(res.arrivalDate || res.arrivalDateTime || res.rawArrivalStr);
@@ -604,6 +609,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
     categoryFilter,
     buildingFilter,
     portalUploadFilter,
+    originFilter,
     arrivalDateFilter,
     sortColumn,
     sortDirection,
@@ -618,7 +624,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
   const [page, setPage] = useState(0);
   useEffect(() => {
     setPage(0);
-  }, [searchTerm, categoryFilter, buildingFilter, portalUploadFilter, arrivalDateFilter, sortColumn, sortDirection, pageSize]);
+  }, [searchTerm, categoryFilter, buildingFilter, portalUploadFilter, originFilter, arrivalDateFilter, sortColumn, sortDirection, pageSize]);
   const totalRows = filteredAndSortedReservations.length;
   const rowsPerPage = pageSize > 0 ? pageSize : Math.max(totalRows, 1);
   const pageCount = Math.max(1, Math.ceil(totalRows / rowsPerPage));
@@ -1104,6 +1110,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
     categoryFilter !== 'ALL' ||
     buildingFilter !== 'ALL' ||
     portalUploadFilter !== 'ALL' ||
+    originFilter !== 'ALL' ||
     arrivalDateFilter !== 'ALL';
 
   const clearFilters = () => {
@@ -1111,6 +1118,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
     setCategoryFilter('ALL');
     setBuildingFilter('ALL');
     setPortalUploadFilter('ALL');
+    setOriginFilter('ALL');
     setArrivalDateFilter('ALL');
   };
 
@@ -1443,6 +1451,24 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
             </button>
           </div>
 
+          {/* What the row colours mean; choosing one lists only those entries */}
+          <div role="group" aria-label="Entry colours" className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-stone-700">
+            {([['deleted', 'Deleted from NKERP'], ['manual', 'Made in this portal']] as const).map(([origin, label]) => (
+              <button
+                key={origin}
+                type="button"
+                aria-pressed={originFilter === origin}
+                onClick={() => setOriginFilter(originFilter === origin ? 'ALL' : origin)}
+                title={originFilter === origin ? 'Show every entry again' : `Show only these entries: ${label.toLowerCase()}`}
+                className={legendBtn(originFilter === origin)}
+              >
+                <span aria-hidden="true" className={`h-4 w-4 shrink-0 rounded ring-1 ring-inset ring-stone-300 ${origin === 'deleted' ? 'bg-entry-deleted' : 'bg-entry-manual'}`} />
+                {label}
+                <span className="tabular-nums text-stone-500">{fmtCount(reservations.filter((r) => entryOrigin(r) === origin).length)}</span>
+              </button>
+            ))}
+          </div>
+
           {hasActiveFilters && (
             <button type="button" onClick={clearFilters} className={`${btnSm.ghost} max-md:h-10 md:ml-auto`}>
               <X className="w-4 h-4" />
@@ -1584,7 +1610,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
             </div>
             <ul className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
               {selectedFamilyMembers.map((m) => (
-                <li key={m.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
+                <li key={m.id} title={entryMark(m).title} className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] ${entryMark(m).tint && `${entryMark(m).tint} rounded-lg px-2 py-1`}`}>
                   <span className="font-medium text-stone-900">{m.applicantName}</span>
                   <span className="text-stone-500 tabular-nums">{m.itsId ? `ITS ${m.itsId}` : 'No ITS'}, age {m.age}</span>
                   {m.roomNumber ? (
@@ -1705,14 +1731,16 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                 const isAllotted = !!res.roomNumber && res.roomNumber.trim() !== '';
                 const isShiftedToA = !!res.shiftToCategoryA;
                 const isSelected = selectedIds.has(res.id);
+                const mark = entryMark(res);
                 const famKey = res.family && res.tourRefNo ? `${res.tourRefNo}___${res.family.trim().toLowerCase()}` : '';
                 const sameFamilyCount = famKey ? (familyCountMap.get(famKey) || 1) : 1;
 
                 return (
                   <div
                     key={res.id}
-                    className={`rounded-2xl border p-4 shadow-xs ${
-                      isSelected ? 'border-brand-400 bg-brand-50' : 'border-stone-200 bg-white'
+                    title={mark.title}
+                    className={`rounded-2xl border p-4 shadow-xs ${isSelected ? 'border-brand-400' : 'border-stone-200'} ${
+                      mark.tint || (isSelected ? 'bg-brand-50' : 'bg-white')
                     }`}
                   >
                     {/* Who: select, name, star */}
@@ -1999,6 +2027,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                     const availableRoomSet = new Set(availableRoomsForRes.map((rm) => rm.roomNumber));
 
                     const isSelected = selectedIds.has(res.id);
+                    const mark = entryMark(res);
 
                     const roomSelect = (
                       <select
@@ -2067,7 +2096,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                     );
 
                     return (
-                      <tr key={res.id} className={`group ${isSelected ? 'bg-brand-50' : 'hover:bg-stone-50'}`}>
+                      <tr key={res.id} title={mark.title} className={`group ${mark.tint || (isSelected ? 'bg-brand-50' : 'hover:bg-stone-50')}`}>
                         {/* Checkbox and running number */}
                         <td className={tdCell}>
                           <label className="flex h-8 items-center gap-2 pl-1.5 cursor-pointer">
@@ -2104,7 +2133,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                         {/* 2. Name: stays in view while the table scrolls sideways */}
                         <td
                           className={`${tdCell} sticky left-0 z-[1] ${nameStuck ? 'border-r' : ''} ${
-                            isSelected ? 'bg-brand-50' : 'bg-white group-hover:bg-stone-50'
+                            mark.tint || (isSelected ? 'bg-brand-50' : 'bg-white group-hover:bg-stone-50')
                           }`}
                         >
                           <div className="group/name flex h-8 items-center gap-1">
