@@ -18,7 +18,7 @@ import { AddBuildingAndRoomsModal } from './AddBuildingAndRoomsModal';
 import { RoomEditModal, formatDay, segBtn, segTrack } from './RoomSpecFields';
 import { SwitchRoomTarget } from './SwitchRoomModal';
 import { PageHeader, btn, btnSm, card, chip, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle } from './ui';
-import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, takeoffTime } from '../services/stayTimes';
 import { entryMark } from '../utils/entryOrigin';
 
 /** Card actions sit in a tight row: slightly narrower padding, and a full 40px target on phones. */
@@ -528,7 +528,7 @@ export const RoomsManagementView: React.FC<RoomsManagementViewProps> = ({
                               <div className="text-[13px] text-stone-600 truncate">Office: {occ.officeName}</div>
                             )}
                             <div className="text-xs text-stone-500 tabular-nums">
-                              {formatDay(occ.arrivalDate)}, {occ.arrivalTime || SUBVENUE_ARRIVAL_TIME} → {formatDay(occ.departureDate)}, {occ.departureTime || SUBVENUE_DEPARTURE_TIME}
+                              {formatDay(occ.arrivalDate)}, {occ.arrivalTime || SUBVENUE_ARRIVAL_TIME} → {formatDay(occ.departureDate)}, {takeoffTime(occ)}
                             </div>
                           </div>
                           {onOpenSwitchRoomModal && (

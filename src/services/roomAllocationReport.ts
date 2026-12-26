@@ -2,6 +2,7 @@ import type { Reservation, Room } from '../types';
 import { normalizeDate } from './excelService';
 import { getCanonicalRoomKey, getDistinctBuildings, normalizeBuildingName, normalizeRoomNumber } from './storage';
 import { getReservationEffectivePax } from '../utils/turnoverTiming';
+import { takeoffTime } from './stayTimes';
 
 /**
  * Room allocation report: every building, every room, who is in it.
@@ -27,6 +28,7 @@ export interface AllocationOccupant {
   arrivalDate: string;
   arrivalTime: string;
   departureDate: string;
+  /** Flight take-off (see takeoffTime). */
   departureTime: string;
   pax: number;
   /** True when this zair is in the room on the report date (false: a later stay, in the "from date" scope). */
@@ -148,7 +150,7 @@ function toOccupant(r: Reservation, date: string): AllocationOccupant {
     arrivalDate: arrivalOf(r),
     arrivalTime: String(r.arrivalTime || '').trim(),
     departureDate: departureOf(r),
-    departureTime: String(r.departureTime || '').trim(),
+    departureTime: takeoffTime(r),
     pax: getReservationEffectivePax(r),
     onDate: isStayingOn(r, date),
   };

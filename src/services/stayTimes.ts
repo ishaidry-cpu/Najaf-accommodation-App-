@@ -46,24 +46,47 @@ function minutesOf(value?: string): number | undefined {
   return ((Number(m[1]) % 12) + (meridiem === 'PM' ? 12 : 0)) * 60 + Number(m[2]);
 }
 
+/** The travel legs that leave on the stay's departure day, earliest first. */
+const departureLegs = (r: DepartingStay) => {
+  const date = String(r.departureDate || '').slice(0, 10);
+  return (r.departureTravel || [])
+    .filter((l) => l.localTime?.slice(0, 10) === date && /T\d\d:\d\d/.test(l.localTime))
+    .sort((a, b) => a.localTime!.localeCompare(b.localTime!));
+};
+
 /**
- * The moment (epoch ms) a stay leaves its room, in Najaf (Baghdad, UTC+3) time: the flight's take-off on the
- * departure day when NKERP's travel plan has one, else the first other travel leg that day, else the stay's
- * departure time (08:00 AM when none is set; NKERP's bare 23:59 means "unknown"). NaN without a departure date.
+ * The departure time every screen, slip and report shows: the flight's take-off from NKERP's travel details, never
+ * the accommodation check-out time. `No flight` when the tour leaves another way (land, Saffan, another subvenue) and
+ * `—` when NKERP holds no travel for that day. A tour with two flights that day shows both, as NKERP lists them by tour.
  */
+export function takeoffTime(r?: DepartingStay | null): string {
+  const legs = r ? departureLegs(r) : [];
+  if (!legs.length) return '—';
+  const times = legs.filter((l) => l.kind === 'flight').map((l) => normalizeTime(l.localTime!.slice(11, 16)));
+  return [...new Set(times)].join(' / ') || 'No flight';
+}
+
+/** The take-off times of several zaereen (a room, a slip line), each once. */
+export const takeoffTimes = (list: DepartingStay[]): string => [...new Set(list.map(takeoffTime))].join(', ');
+
+/**
+ * Minutes after midnight when a stay leaves its room, for sorting and turnover checks: the flight's take-off on the
+ * departure day when NKERP's travel plan has one, else the first other travel leg that day, else the stay's
+ * departure time (08:00 AM when none is set; NKERP's bare 23:59 means "unknown").
+ */
+export function departureMinutes(r: DepartingStay): number {
+  const legs = departureLegs(r);
+  const leg = legs.find((l) => l.kind === 'flight') || legs[0];
+  if (leg) return Number(leg.localTime!.slice(11, 13)) * 60 + Number(leg.localTime!.slice(14, 16));
+  const own = String(r.departureTime || '').trim();
+  return (/^(23:59|11:59\s*pm)$/i.test(own) ? undefined : minutesOf(own)) ?? minutesOf(SUBVENUE_DEPARTURE_TIME)!;
+}
+
+/** The moment (epoch ms) a stay leaves its room, in Najaf (Baghdad, UTC+3) time. NaN without a departure date. */
 export function departureMoment(r: DepartingStay): number {
   const date = String(r.departureDate || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
-  const legs = (r.departureTravel || [])
-    .filter((l) => l.localTime?.slice(0, 10) === date && /T\d\d:\d\d/.test(l.localTime))
-    .sort((a, b) => a.localTime!.localeCompare(b.localTime!));
-  const leg = legs.find((l) => l.kind === 'flight') || legs[0];
-  let minutes = leg ? Number(leg.localTime!.slice(11, 13)) * 60 + Number(leg.localTime!.slice(14, 16)) : undefined;
-  if (minutes === undefined) {
-    const own = String(r.departureTime || '').trim();
-    minutes = /^(23:59|11:59\s*pm)$/i.test(own) ? undefined : minutesOf(own);
-  }
-  minutes ??= minutesOf(SUBVENUE_DEPARTURE_TIME)!;
+  const minutes = departureMinutes(r);
   const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
   const mm = String(minutes % 60).padStart(2, '0');
   return Date.parse(`${date}T${hh}:${mm}:00+03:00`);

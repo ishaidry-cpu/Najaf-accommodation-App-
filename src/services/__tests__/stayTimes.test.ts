@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { departureMoment, hasLeft } from '../stayTimes.ts';
+import { departureMoment, hasLeft, takeoffTime, takeoffTimes } from '../stayTimes.ts';
 
 const at = (iso: string) => Date.parse(iso + '+03:00');
 
@@ -26,4 +26,16 @@ test('without travel legs the stay time is used, and 08:00 AM when none is set',
 
 test('a stay leaving on another day has not left', () => {
   assert.equal(hasLeft({ departureDate: '2026-12-16' }, '2026-12-15', at('2026-12-15T23:00:00')), false);
+});
+
+test('the time shown is the flight take-off, never the check-out time', () => {
+  const leg = (kind: string, localTime?: string) => ({ kind, serviceDate: '2026-12-15', location: 'x', localTime });
+  const stay = (...departureTravel: ReturnType<typeof leg>[]) => ({ departureDate: '2026-12-15', departureTime: '08:00 AM', departureTravel });
+  assert.equal(takeoffTime(stay(leg('land', '2026-12-15T12:00'), leg('flight', '2026-12-15T16:05'))), '04:05 PM');
+  assert.equal(takeoffTime(stay(leg('flight', '2026-12-15T21:00'), leg('flight', '2026-12-15T04:20'))), '04:20 AM / 09:00 PM');
+  assert.equal(takeoffTime(stay(leg('subvenue', '2026-12-15T08:00'))), 'No flight');
+  assert.equal(takeoffTime(stay()), '—');
+  assert.equal(takeoffTime(stay(leg('flight', '2026-12-14T16:00'))), '—');
+  assert.equal(takeoffTime(undefined), '—');
+  assert.equal(takeoffTimes([stay(leg('flight', '2026-12-15T04:20')), stay(leg('flight', '2026-12-15T04:20')), stay(leg('saffan', '2026-12-15T10:00'))]), '04:20 AM, No flight');
 });

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Search, Users, CheckCircle2, AlertCircle, X, Sparkles, ArrowRight, ArrowRightLeft } from 'lucide-react';
 import { Room, Reservation } from '../types';
 import { familyGroups, groupOf } from '../utils/familyGroups';
+import { takeoffTime } from '../services/stayTimes';
 import type { SwitchRoomTarget } from './SwitchRoomModal';
 import {
   getRoomBedCount,
@@ -452,16 +453,14 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
                     <ArrowRight className="inline w-3.5 h-3.5 mx-1 -mt-0.5 text-stone-500" aria-label="to" />
                     {showDate(departureDate)}
                   </span>
-                  {(targetReservation.arrivalTime || targetReservation.departureTime) && (
-                    <span className="block text-xs text-stone-500">
-                      {[
-                        targetReservation.arrivalTime && `arrives ${showTime(targetReservation.arrivalTime)}`,
-                        targetReservation.departureTime && `leaves ${showTime(targetReservation.departureTime)}`,
-                      ]
-                        .filter(Boolean)
-                        .join(', ')}
-                    </span>
-                  )}
+                  <span className="block text-xs text-stone-500">
+                    {[
+                      targetReservation.arrivalTime && `arrives ${showTime(targetReservation.arrivalTime)}`,
+                      `flight takeoff: ${takeoffTime(targetReservation)}`,
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
+                  </span>
                 </dd>
                 <dt className="text-stone-500">Beds</dt>
                 <dd className="text-stone-900">

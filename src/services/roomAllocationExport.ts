@@ -109,7 +109,7 @@ function drawBuilding(doc: jsPDF, section: BuildingAllocation, startY: number) {
 
   autoTable(doc, {
     startY: startY + 40,
-    head: [['Room', 'Floor', 'Capacity', 'Pax', 'Free', 'Status', 'Zair (name · ITS · gender/age)', 'Tour ID · family', 'Stay']],
+    head: [['Room', 'Floor', 'Capacity', 'Pax', 'Free', 'Status', 'Zair (name · ITS · gender/age)', 'Tour ID · family', 'Stay (arrival to flight takeoff)']],
     body: section.rows.length
       ? section.rows.flatMap(roomBody)
       : [['No rooms in this building', '', '', '', '', '', '', '', '']],
@@ -238,7 +238,7 @@ function buildingSheetRows(section: BuildingAllocation) {
       'Beds free': row.status === 'Blocked' || row.status === 'Not in inventory' ? '' : row.vacant,
     };
     if (row.occupants.length === 0) {
-      out.push({ ...roomCols, 'Zair name': '', ITS: '', Gender: '', Age: '', Family: '', 'Tour ID': '', Office: '', 'Group lead': '', Arrival: '', Departure: '', Stay: '', Note: row.blockedReason });
+      out.push({ ...roomCols, 'Zair name': '', ITS: '', Gender: '', Age: '', Family: '', 'Tour ID': '', Office: '', 'Group lead': '', Arrival: '', 'Departure (flight takeoff)': '', Stay: '', Note: row.blockedReason });
       continue;
     }
     for (const o of row.occupants) {
@@ -253,7 +253,7 @@ function buildingSheetRows(section: BuildingAllocation) {
         Office: o.officeName,
         'Group lead': o.groupLeadName,
         Arrival: [o.arrivalDate, o.arrivalTime].filter(Boolean).join(' '),
-        Departure: [o.departureDate, o.departureTime].filter(Boolean).join(' '),
+        'Departure (flight takeoff)': [o.departureDate, o.departureTime].filter(Boolean).join(' '),
         Stay: o.onDate ? 'In the room' : 'Later stay',
         Note: row.blockedReason,
       });

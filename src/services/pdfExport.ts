@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Reservation, Room } from '../types';
+import { takeoffTime } from './stayTimes';
 import { normalizeDate } from './excelService';
 import { getDistinctBuildings, getRoomBedCount, normalizeBuildingName } from './storage';
 
@@ -446,7 +447,7 @@ export function generateAdministrativePdf(
             'Family #',
             'Room & Building',
             'Arrival Date & Time',
-            'Departure Date & Time',
+            'Departure Date & Flight Takeoff',
             'Upgrade Surcharge',
             'Total Cost',
             'Paid',
@@ -518,7 +519,7 @@ export function generateAdministrativePdf(
           : 'Pending / Unallotted';
 
         const arrText = `${(res.arrivalDate || '').slice(0, 10)}${res.arrivalTime ? `\n${res.arrivalTime}` : ''}`.trim() || '—';
-        const depText = `${(res.departureDate || '').slice(0, 10)}${res.departureTime ? `\n${res.departureTime}` : ''}`.trim() || '—';
+        const depText = `${(res.departureDate || '').slice(0, 10)}\n${takeoffTime(res)}`.trim() || '—';
 
         let specialText = '—';
         if (res.isSpecialGuest) {
@@ -551,7 +552,7 @@ export function generateAdministrativePdf(
             'Fam #',
             'Building & Room',
             'Arrival Date & Time',
-            'Departure Date & Time',
+            'Departure Date & Flight Takeoff',
             'Age/Gender',
             'Category / Office',
             'Special Status / Remarks',
@@ -630,7 +631,7 @@ export function generateAdministrativePdf(
           res.officeName || '—',
           `${res.building || 'Unallotted'}\nRm ${res.roomNumber || '—'}`,
           `${(res.arrivalDate || res.arrivalDateTime || '').slice(0, 10)}${res.arrivalTime ? ` (${res.arrivalTime})` : ''}`,
-          `${(res.departureDate || res.departureDateTime || '').slice(0, 10)}${res.departureTime ? ` (${res.departureTime})` : ''}`,
+          `${(res.departureDate || res.departureDateTime || '').slice(0, 10)} (${takeoffTime(res)})`,
           res.isSpecialGuest ? `★ SPECIAL\n${res.specialRemarks || ''}` : `${res.paxCount || res.pax || 1} Pax (${res.category || 'Std'})`,
         ];
       });
@@ -646,7 +647,7 @@ export function generateAdministrativePdf(
             'Office Name',
             'Building & Room',
             'Arrival Date & Time',
-            'Departure Date & Time',
+            'Departure Date & Flight Takeoff',
             'Pax / Category / Status',
           ],
         ],
@@ -1099,7 +1100,7 @@ export function exportDailyReceptionSlipPdf(
     const event = isArr && isDep ? 'SAME-DAY TURNOVER' : isArr ? 'NEW ARRIVAL' : 'DEPARTURE';
     const roomStr = r.roomNumber ? `Room ${r.roomNumber} (${r.building || ''})` : 'UNALLOTTED';
     const arrTime = (r.arrivalTime || '11:00 AM').trim();
-    const depTime = (r.departureTime || '01:00 AM').trim();
+    const depTime = takeoffTime(r);
     return [
       String(idx + 1),
       roomStr,
@@ -1107,7 +1108,7 @@ export function exportDailyReceptionSlipPdf(
       `${r.applicantName}\nITS: ${r.itsId || '—'}`,
       event,
       `Arr: ${arrTime}`,
-      `Dep: ${depTime}`,
+      `Takeoff: ${depTime}`,
       `Tour: ${r.tourRefNo || '—'}\nOffice: ${r.officeName || '—'}`,
       r.category || 'Mumineen',
       '[ ] Cleaned  [ ] Linen  [ ] Key',
@@ -1116,7 +1117,7 @@ export function exportDailyReceptionSlipPdf(
 
   autoTable(doc, {
     startY: 75,
-    head: [['#', 'Room # & Hotel', 'Family #', 'Guest & ITS', 'Turnover Event', 'Arrival Time', 'Departure Time', 'Tour & Office', 'Category', 'Sign-off']],
+    head: [['#', 'Room # & Hotel', 'Family #', 'Guest & ITS', 'Turnover Event', 'Arrival Time', 'Flight Takeoff', 'Tour & Office', 'Category', 'Sign-off']],
     body: rows.length > 0 ? rows : [[`No turnover activity recorded on ${operationalDate}`, '', '', '', '', '', '', '', '', '']],
     margin: { left: 20, right: 20 },
     theme: 'grid',
@@ -1172,7 +1173,7 @@ export function exportTourRosterPdf(
       `Fam #${r.family || '—'}`,
       `${r.applicantName}\nITS: ${r.itsId || '—'}`,
       `Arr: ${r.arrivalDate || '—'} (${r.arrivalTime || '11:00 AM'})`,
-      `Dep: ${r.departureDate || '—'} (${r.departureTime || '01:00 AM'})`,
+      `Dep: ${r.departureDate || '—'} (${takeoffTime(r)})`,
       r.category || 'Mumineen',
       r.moneyGiven === 'Yes' ? 'Paid ✓' : (r.shiftToCategoryA ? 'Pending' : '—'),
     ];
@@ -1180,7 +1181,7 @@ export function exportTourRosterPdf(
 
   autoTable(doc, {
     startY: 75,
-    head: [['#', 'Tour ID', 'Office', 'Room & Hotel', 'Family #', 'Guest & ITS', 'Arrival Date & Time', 'Departure Date & Time', 'Category', 'Money (B➔A)']],
+    head: [['#', 'Tour ID', 'Office', 'Room & Hotel', 'Family #', 'Guest & ITS', 'Arrival Date & Time', 'Departure Date & Flight Takeoff', 'Category', 'Money (B➔A)']],
     body: rows.length > 0 ? rows : [[`No tours scheduled on ${operationalDate}`, '', '', '', '', '', '', '', '', '']],
     margin: { left: 20, right: 20 },
     theme: 'grid',
@@ -1232,8 +1233,8 @@ export function exportWorkerSheetPdf(
     const isDep = normalizeDate(r.departureDate || r.departureDateTime || r.rawDepartureStr) === operationalDate;
     const event = isArr && isDep ? 'TURNOVER' : isArr ? 'ARRIVAL' : 'CHECKOUT';
     const timing = isArr && isDep
-      ? `Dep: ${r.departureTime || '01:00 AM'} ➔ Arr: ${r.arrivalTime || '11:00 AM'}`
-      : isArr ? `Arr: ${r.arrivalTime || '11:00 AM'}` : `Dep: ${r.departureTime || '01:00 AM'}`;
+      ? `Takeoff: ${takeoffTime(r)} ➔ Arr: ${r.arrivalTime || '11:00 AM'}`
+      : isArr ? `Arr: ${r.arrivalTime || '11:00 AM'}` : `Takeoff: ${takeoffTime(r)}`;
     return [
       roomStr,
       `${event}\n${timing}`,
@@ -1290,7 +1291,7 @@ export function exportPortalUploadPdf(
     const roomStr = r.roomNumber ? `Room ${r.roomNumber}\n(${r.building || ''} Hotel)` : 'UNALLOTTED\n[Needs Room]';
     const isUploaded = r.isUploadedToPortal ? '[✓] Uploaded' : '[  ] Pending';
     const arrTime = r.arrivalTime || '11:00 AM';
-    const depTime = r.departureTime || '01:00 AM';
+    const depTime = takeoffTime(r);
     return [
       String(idx + 1),
       r.tourRefNo || 'Unassigned Tour',

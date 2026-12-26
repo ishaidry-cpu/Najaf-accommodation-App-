@@ -73,7 +73,7 @@ import { oneRowPerIts } from '../utils/deduplication';
 import { entryMark, entryOrigin, type EntryOrigin } from '../utils/entryOrigin';
 import { legendBtn } from './BuildingBoard';
 import { HiddenStaysModal } from './HiddenStaysModal';
-import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, normalizeTime, timeOptionsWith } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, TIME_OPTIONS, normalizeTime, takeoffTime, timeOptionsWith } from '../services/stayTimes';
 import { TravelDetails, stayDay } from './TravelDetails';
 
 /** Baghdad calendar date. */
@@ -1817,7 +1817,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                           <dt className="w-[70px] shrink-0 text-stone-500">Departure</dt>
                           <dd className="min-w-0 text-stone-800">
                             <span className="font-medium text-stone-900 tabular-nums">
-                              {res.departureDate ? stayDay(res.departureDate) : '—'}, {res.departureTime || SUBVENUE_DEPARTURE_TIME}
+                              {res.departureDate ? stayDay(res.departureDate) : '—'}, {takeoffTime(res)}
                             </span>
                             <TravelDetails legs={res.departureTravel} date={res.departureDate} direction="departure" flush />
                           </dd>
@@ -2375,17 +2375,24 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                               aria-label="Departure date"
                               className={dateInput}
                             />
-                            <select
-                              value={normalizeTime(res.departureTime || SUBVENUE_DEPARTURE_TIME)}
-                              onChange={(e) => handleFieldChange(res.id, 'departureTime', e.target.value)}
-                              aria-label="Departure time"
-                              title="Departure time: pick a new time, then confirm the change"
-                              className={timeSelect}
-                            >
-                              {timeOptionsWith(res.departureTime || SUBVENUE_DEPARTURE_TIME).map((t) => (
-                                <option key={t} value={t}>{t}</option>
-                              ))}
-                            </select>
+                            {/\d/.test(takeoffTime(res)) ? (
+                              <span title="Flight takeoff, from NKERP's travel details" className="px-1 text-[13px] text-stone-700 tabular-nums">
+                                {takeoffTime(res)}
+                              </span>
+                            ) : (
+                              <select
+                                value=""
+                                onChange={(e) => handleFieldChange(res.id, 'departureTime', e.target.value)}
+                                aria-label="Flight takeoff: none. Set when they leave the room"
+                                title={`No flight takeoff in NKERP. They leave the room at ${normalizeTime(res.departureTime || SUBVENUE_DEPARTURE_TIME)}: pick a new time, then confirm the change`}
+                                className={timeSelect}
+                              >
+                                <option value="">{takeoffTime(res)}</option>
+                                {TIME_OPTIONS.map((t) => (
+                                  <option key={t} value={t}>{t}</option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                           <TravelDetails legs={res.departureTravel} date={res.departureDate} direction="departure" />
                         </td>
@@ -2921,7 +2928,8 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                   <p>
                     The departure time will change for <strong className="font-semibold">all {pendingTourDateChange.allTourZaereen.length} zaereen (PAX)</strong> under
                     Tour ID <strong className="font-semibold tabular-nums">{pendingTourDateChange.tourId}</strong>, not only for{' '}
-                    {pendingTourDateChange.reservation.applicantName}. Nothing is saved until you confirm.
+                    {pendingTourDateChange.reservation.applicantName}. Nothing is saved until you confirm. It sets when their rooms
+                    are free; screens and slips show the flight takeoff only.
                   </p>
                 </div>
               )}
@@ -2959,7 +2967,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
               </div>
               </>) : (
                 <p className="text-sm leading-relaxed text-stone-700">
-                  Nothing is saved until you confirm. The new time shows on the arrival and departure slips.
+                  Nothing is saved until you confirm. {pendingTourDateChange.field === 'departureTime' ? 'It sets when the room is free; screens and slips show the flight takeoff only.' : 'The new time shows on the arrival and departure slips.'}
                 </p>
               )}
             </div>
@@ -3053,7 +3061,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                               </td>
                               <td className="border-b border-stone-200 px-3.5 py-2 text-right tabular-nums whitespace-nowrap">
                                 <span className="text-stone-900">
-                                  {longDay(r.departureDate)} {r.departureTime || ''}
+                                  {longDay(r.departureDate)} {takeoffTime(r)}
                                 </span>
                                 <span className="block text-xs text-stone-500">
                                   {elapsed > 0 ? `${elapsed}h ago` : '48h+ passed'}

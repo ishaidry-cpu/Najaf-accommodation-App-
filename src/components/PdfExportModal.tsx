@@ -3,6 +3,7 @@ import { Download, Search, Star, X } from 'lucide-react';
 import { Reservation, Room } from '../types';
 import { generateAdministrativePdf, PdfExportOptions } from '../services/pdfExport';
 import { normalizeDate } from '../services/excelService';
+import { takeoffTime } from '../services/stayTimes';
 import { getDistinctBuildings, normalizeBuildingName } from '../services/storage';
 import {
   btn, btnSm, chip, field, fieldLabel, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel,
@@ -446,7 +447,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                       <th scope="col">Family</th>
                       <th scope="col">Room</th>
                       <th scope="col">Arrival</th>
-                      <th scope="col">Departure</th>
+                      <th scope="col">Departure (flight takeoff)</th>
                       <th scope="col">Category</th>
                       <th scope="col">Special / remarks</th>
                     </tr>
@@ -481,7 +482,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                             </td>
                             <td className="whitespace-nowrap tabular-nums">
                               <div className="text-stone-900">{shownDate(res.departureDate) || '—'}</div>
-                              {res.departureTime && <div className="text-xs text-stone-500">{res.departureTime}</div>}
+                              <div className="text-xs text-stone-500">{takeoffTime(res)}</div>
                             </td>
                             <td className="text-stone-700 whitespace-nowrap">{res.category || 'Standard'}</td>
                             <td className="min-w-[10rem]">

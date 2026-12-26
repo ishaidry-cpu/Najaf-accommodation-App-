@@ -39,7 +39,7 @@ import { normalizeDate } from '../services/excelService';
 import { saveOrDownloadPdf, PdfDownloadResult } from '../services/pdfExport';
 import { parseTimeToMinutes, isInfant, countEffectivePax, getReservationEffectivePax } from '../utils/turnoverTiming';
 import { getStoredRooms, generateSaifeeBurhani114Rooms } from '../services/storage';
-import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, departureMinutes, takeoffTime, takeoffTimes } from '../services/stayTimes';
 import { AllocationScope, buildRoomAllocationReport, reportBuildings } from '../services/roomAllocationReport';
 import { downloadRoomAllocationExcel, downloadRoomAllocationPdf } from '../services/roomAllocationExport';
 import { RoomAllocationSheet } from './RoomAllocationSheet';
@@ -138,11 +138,6 @@ export function formatFlightOrStayTime(
 export function getReservationArrivalTime(r?: Partial<Reservation>, defaultFallback: string = SUBVENUE_ARRIVAL_TIME): string {
   if (!r) return defaultFallback;
   return extractCleanTime(r.arrivalTime, r.rawArrivalStr, r.arrivalDateTime, defaultFallback);
-}
-
-export function getReservationDepartureTime(r?: Partial<Reservation>, defaultFallback: string = SUBVENUE_DEPARTURE_TIME): string {
-  if (!r) return defaultFallback;
-  return extractCleanTime(r.departureTime, r.rawDepartureStr, r.departureDateTime, defaultFallback);
 }
 
 /**
@@ -424,16 +419,8 @@ export function buildSimpleSlipEntries(
           .filter(Boolean)
       )
     );
-    const depTimes = Array.from(
-      new Set(
-        resList
-          .map((r) => getReservationDepartureTime(r, '') || (r.departureTime ? r.departureTime.trim() : ''))
-          .filter(Boolean)
-      )
-    );
-
     const arrivalTime = arrTimes.length > 0 ? arrTimes.join(', ') : (first.arrivalTime ? first.arrivalTime.trim() : '—');
-    const departureTime = depTimes.length > 0 ? depTimes.join(', ') : (first.departureTime ? first.departureTime.trim() : '—');
+    const departureTime = takeoffTimes(resList);
 
     // Detect if this room is a Turnover on selectedDate:
     // If Arrival Slip: is there any party departing from this room on selectedDate?
@@ -867,7 +854,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
     if (deps.length > 0 && arrs.length > 0) {
       actionType = 'turnover';
-      const maxDepM = Math.max(...deps.map(d => parseTimeToMinutes(getReservationDepartureTime(d, SUBVENUE_DEPARTURE_TIME), 480)));
+      const maxDepM = Math.max(...deps.map(departureMinutes));
       const minArrM = Math.min(...arrs.map(a => parseTimeToMinutes(getReservationArrivalTime(a, SUBVENUE_ARRIVAL_TIME), 600)));
       if (maxDepM > minArrM) {
         const diffHours = Math.round(((maxDepM - minArrM) / 60) * 10) / 10;
@@ -979,9 +966,9 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   // Helper to sort departures chronologically by departure time (Requirement 2)
   const sortDeparturesByTime = (list: Reservation[]) => {
     return [...list].sort((a, b) => {
-      const tA = getReservationDepartureTime(a, SUBVENUE_DEPARTURE_TIME);
-      const tB = getReservationDepartureTime(b, SUBVENUE_DEPARTURE_TIME);
-      const diff = timeStringToMinutes(tA, 720) - timeStringToMinutes(tB, 720);
+      const tA = takeoffTime(a);
+      const tB = takeoffTime(b);
+      const diff = timeStringToMinutes(tA, 1440) - timeStringToMinutes(tB, 1440);
       if (diff !== 0) return diff;
       return (a.roomNumber || '').localeCompare(b.roomNumber || '', undefined, { numeric: true });
     });
@@ -1013,7 +1000,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       const times = sorted.map((x) =>
         isArrival
           ? getReservationArrivalTime(x, SUBVENUE_ARRIVAL_TIME)
-          : getReservationDepartureTime(x, SUBVENUE_DEPARTURE_TIME)
+          : takeoffTime(x)
       );
       const earliestTime = times[0] || '—';
       const latestTime = times[times.length - 1] || '—';
@@ -1030,7 +1017,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
     // Sort tour groups by their earliest time window chronologically
     groups.sort((a, b) => {
-      return timeStringToMinutes(a.earliestTime) - timeStringToMinutes(b.earliestTime);
+      return timeStringToMinutes(a.earliestTime, 1440) - timeStringToMinutes(b.earliestTime, 1440);
     });
 
     return groups;
@@ -1077,7 +1064,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
       if (isDep && isArr) {
         // Priority Turnover
-        const depTime = getReservationDepartureTime(item.deps[0], SUBVENUE_DEPARTURE_TIME);
+        const depTime = takeoffTimes(item.deps);
         const arrTime = getReservationArrivalTime(item.arrs[0], SUBVENUE_ARRIVAL_TIME);
         const office = item.arrs[0]?.officeName || item.deps[0]?.officeName || 'Main Office';
         const tour = (item.arrs[0]?.tourRefNo || item.arrs[0]?.tourId || item.deps[0]?.tourRefNo || item.deps[0]?.tourId || 'Unassigned Tour').trim();
@@ -1090,8 +1077,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
           floor: r.floor,
           floorLabel: r.floorLabel,
           actionType: 'TURNOVER',
-          timeLabel: `Dep: ${depTime} ➔ Arr: ${arrTime}`,
-          timeMinutes: timeStringToMinutes(depTime, 720),
+          timeLabel: `Takeoff: ${depTime} ➔ Arr: ${arrTime}`,
+          timeMinutes: departureMinutes(item.deps[0]),
           officeName: office,
           tourRefNo: tour,
           familyNumbers: fams || '—',
@@ -1102,7 +1089,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
         });
       } else if (isDep) {
         // Checkout Cleaning
-        const depTime = getReservationDepartureTime(item.deps[0], SUBVENUE_DEPARTURE_TIME);
+        const depTime = takeoffTimes(item.deps);
         const arrTime = getReservationArrivalTime(item.deps[0], SUBVENUE_ARRIVAL_TIME);
         const office = item.deps[0]?.officeName || 'Main Office';
         const tour = (item.deps[0]?.tourRefNo || item.deps[0]?.tourId || 'Unassigned Tour').trim();
@@ -1116,8 +1103,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
           floor: r.floor,
           floorLabel: r.floorLabel,
           actionType: 'CHECKOUT',
-          timeLabel: `Dep: ${depTime} (Arr was: ${arrDate} ${arrTime})`,
-          timeMinutes: timeStringToMinutes(depTime, 720),
+          timeLabel: `Takeoff: ${depTime} (Arr was: ${arrDate} ${arrTime})`,
+          timeMinutes: departureMinutes(item.deps[0]),
           officeName: office,
           tourRefNo: tour,
           familyNumbers: fams || '—',
@@ -1129,7 +1116,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       } else if (isArr) {
         // New Arrival Prep
         const arrTime = getReservationArrivalTime(item.arrs[0], SUBVENUE_ARRIVAL_TIME);
-        const depTime = getReservationDepartureTime(item.arrs[0], SUBVENUE_DEPARTURE_TIME);
+        const depTime = takeoffTimes(item.arrs);
         const office = item.arrs[0]?.officeName || 'Main Office';
         const tour = (item.arrs[0]?.tourRefNo || item.arrs[0]?.tourId || 'Unassigned Tour').trim();
         const fams = Array.from(new Set(item.arrs.map((x) => x.family).filter(Boolean))).join(', ');
@@ -1499,13 +1486,13 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
         const depText = item.deps.length > 0
           ? item.deps.map((d) => {
-              const timeStr = getReservationDepartureTime(d, SUBVENUE_DEPARTURE_TIME);
+              const timeStr = takeoffTime(d);
               const famPax = item.deps.filter(x => (x.family || '').trim() === (d.family || '').trim()).length;
               return `• ${d.applicantName} (ITS: ${d.itsId})\n  DEP: ${timeStr} | Fam #${d.family || '—'} (${famPax} Pax) | Tour: ${d.tourRefNo || '—'}`;
             }).join('\n\n')
           : item.inHouse.length > 0 && item.arrs.length === 0
           ? item.inHouse.map((ih) => {
-              const timeStr = getReservationDepartureTime(ih, SUBVENUE_DEPARTURE_TIME);
+              const timeStr = takeoffTime(ih);
               return `• In-House Stay: ${ih.applicantName}\n  Dep: ${ih.departureDate || '—'} (${timeStr})`;
             }).join('\n\n')
           : '— None';
@@ -1536,7 +1523,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
       safeAutoTable(doc, {
         startY: startAtY + 28,
-        head: [['Room & Hotel (Pax & Family)', 'Departures (Check-outs & Times)', 'Arrivals (New Zaereen & Times)', 'Turnover Prep Action', 'Housekeeping Sign-off']],
+        head: [['Room & Hotel (Pax & Family)', 'Departures (Flight Takeoff)', 'Arrivals (New Zaereen & Times)', 'Turnover Prep Action', 'Housekeeping Sign-off']],
         body: prepRows.length > 0 ? prepRows : [['No rooms with turnover activity in this hotel section on selected date', '', '', '', '']],
         margin: { left: 20, right: 20 },
         theme: 'grid',
@@ -1676,7 +1663,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       if (items.length === 0) {
         safeAutoTable(doc, {
           startY: startAtY + 28,
-          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Departure Time', 'Turnover']],
+          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Flight Takeoff', 'Turnover']],
           body: [['No arrivals scheduled for this section on this date', '', '', '', '', '', '', '', '', '', '']],
           margin: { left: 25, right: 25 },
           theme: 'grid',
@@ -1726,7 +1713,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
         safeAutoTable(doc, {
           startY: yPos + 20,
-          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Departure Time', 'Turnover']],
+          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Flight Takeoff', 'Turnover']],
           body: rows,
           margin: { left: 25, right: 25 },
           theme: 'grid',
@@ -1880,7 +1867,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       if (items.length === 0) {
         safeAutoTable(doc, {
           startY: startAtY + 28,
-          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Departure Time', 'Turnover']],
+          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Flight Takeoff', 'Turnover']],
           body: [['No departures scheduled for this section on this date', '', '', '', '', '', '', '', '', '', '']],
           margin: { left: 25, right: 25 },
           theme: 'grid',
@@ -1930,7 +1917,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
         safeAutoTable(doc, {
           startY: yPos + 20,
-          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Departure Time', 'Turnover']],
+          head: [['Room #', 'Building', 'Tour ID', 'Office Name', 'Family #', 'Name of Pax (1 per Family)', 'Arrival Date', 'Arrival Time', 'Departure Date', 'Flight Takeoff', 'Turnover']],
           body: rows,
           margin: { left: 25, right: 25 },
           theme: 'grid',
@@ -2087,7 +2074,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
         group.reservations.forEach((r) => {
           const paxInfo = getRoomPaxInfo(r);
           const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
-          const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+          const depTime = takeoffTime(r);
           const roomStr = r.roomNumber ? `Room ${r.roomNumber}\n(${r.building || ''})` : 'UNALLOTTED\n[Assign Rm]';
           arrivalRows.push([
             `Tour: ${group.tourRefNo}\nOffice: ${group.officeName}`,
@@ -2104,7 +2091,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
       safeAutoTable(doc, {
         startY: y + 26,
-        head: [['Tour ID & Office', 'Room # & Hotel', 'Family # & Pax', 'Applicant / Guest & ITS', 'Arrival Time', 'Departure Date & Time', 'Category', 'Reception Sign-off']],
+        head: [['Tour ID & Office', 'Room # & Hotel', 'Family # & Pax', 'Applicant / Guest & ITS', 'Arrival Time', 'Departure Date & Flight Takeoff', 'Category', 'Reception Sign-off']],
         body: arrivalRows.length > 0 ? arrivalRows : [['No arrivals scheduled for this section on this date', '', '', '', '', '', '', '']],
         margin: { left: 20, right: 20 },
         theme: 'grid',
@@ -2151,7 +2138,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
         group.reservations.forEach((r) => {
           const paxInfo = getRoomPaxInfo(r);
-          const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+          const depTime = takeoffTime(r);
           const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
           const roomStr = r.roomNumber ? `Room ${r.roomNumber}\n(${r.building || ''})` : '—';
           departureRows.push([
@@ -2159,7 +2146,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
             roomStr,
             `Family #${r.family || '—'}\n(${paxInfo.famPaxInRoom} Pax)`,
             `${r.applicantName}\nITS: ${r.itsId || '—'}`,
-            `Dep: ${depTime}`,
+            `Takeoff: ${depTime}`,
             `Arr: ${r.arrivalDate || '—'}\n(${arrTime})`,
             '[ ] Keys Retained\n[ ] Room Vacated\n[ ] Cleaning Notified',
           ]);
@@ -2168,7 +2155,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
       safeAutoTable(doc, {
         startY: y + 26,
-        head: [['Tour ID & Office', 'Room # & Hotel', 'Family # & Pax', 'Applicant / Guest & ITS', 'Departure Time', 'Arrival Date & Time', 'Turnover / Check-out Sign-off']],
+        head: [['Tour ID & Office', 'Room # & Hotel', 'Family # & Pax', 'Applicant / Guest & ITS', 'Flight Takeoff', 'Arrival Date & Time', 'Turnover / Check-out Sign-off']],
         body: departureRows.length > 0 ? departureRows : [['No departures scheduled for this section on this date', '', '', '', '', '', '']],
         margin: { left: 20, right: 20 },
         theme: 'grid',
@@ -2504,7 +2491,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
         });
 
         const arrTimes = items.map((r) => getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME)).filter(Boolean);
-        const depTimes = items.map((r) => getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME)).filter(Boolean);
+        const depTimes = items.map((r) => takeoffTime(r)).filter(Boolean);
         const earliestArr = arrTimes.sort((a, b) => timeStringToMinutes(a) - timeStringToMinutes(b))[0] || '—';
         const earliestDep = depTimes.sort((a, b) => timeStringToMinutes(a) - timeStringToMinutes(b))[0] || '—';
         const famCount = new Set(items.map((x) => x.family).filter(Boolean)).size;
@@ -2523,7 +2510,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
           const roomStr = r.roomNumber ? `Room ${r.roomNumber}\n(${r.building} Hotel)` : 'UNALLOTTED\n[Needs Room]';
           const isUploaded = (portalUploadedMap[r.id] ?? r.isUploadedToPortal) ? '[✓] Uploaded' : '[  ] Pending';
           const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
-          const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+          const depTime = takeoffTime(r);
           const arrDep = `Arr: ${r.arrivalDate || '—'}${arrTime ? ` (${arrTime})` : ''}\nDep: ${r.departureDate || '—'}${depTime ? ` (${depTime})` : ''}`;
 
           portalRows.push([
@@ -3542,7 +3529,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Time</th>
+                                    <th className="py-2.5 px-2 w-[7%] text-center">Flight Takeoff</th>
                                     <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
                                   </tr>
                                 </thead>
@@ -3721,7 +3708,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Time</th>
+                                    <th className="py-2.5 px-2 w-[7%] text-center">Flight Takeoff</th>
                                     <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
                                   </tr>
                                 </thead>
@@ -3869,7 +3856,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Time</th>
+                                    <th className="py-2.5 px-2 w-[7%] text-center">Flight Takeoff</th>
                                     <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
                                   </tr>
                                 </thead>
@@ -4036,7 +4023,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Time</th>
+                                    <th className="py-2.5 px-2 w-[7%] text-center">Flight Takeoff</th>
                                     <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
                                   </tr>
                                 </thead>
@@ -4220,7 +4207,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Time</th>
+                                    <th className="py-2.5 px-2 w-[7%] text-center">Flight Takeoff</th>
                                     <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
                                   </tr>
                                 </thead>
@@ -4384,7 +4371,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
                                     <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Time</th>
+                                    <th className="py-2.5 px-2 w-[7%] text-center">Flight Takeoff</th>
                                     <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
                                   </tr>
                                 </thead>
@@ -4478,7 +4465,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                   <thead className="bg-brand-700 text-white uppercase text-[10px] font-bold tracking-wider">
                     <tr>
                       <th className="py-3 px-3 w-[22%]">Room & Hotel (Pax & Family)</th>
-                      <th className="py-3 px-3 w-[29%] bg-brand-700/95">Departures (Vacating & Times)</th>
+                      <th className="py-3 px-3 w-[29%] bg-brand-700/95">Departures (Flight Takeoff)</th>
                       <th className="py-3 px-3 w-[29%] bg-brand-700/95">Arrivals (New Zaereen & Times)</th>
                       <th className="py-3 px-3 w-[20%]">Turnover Status & Housekeeping Sign-off</th>
                     </tr>
@@ -4504,7 +4491,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                         const tourRefText = item.arrs[0]?.tourRefNo || item.deps[0]?.tourRefNo || item.inHouse[0]?.tourRefNo || '—';
 
                         // Unique departure and arrival operational times
-                        const depTimes = item.deps.map(d => getReservationDepartureTime(d, SUBVENUE_DEPARTURE_TIME)).filter(Boolean);
+                        const depTimes = item.deps.map(d => takeoffTime(d)).filter(Boolean);
                         const arrTimes = item.arrs.map(a => getReservationArrivalTime(a, SUBVENUE_ARRIVAL_TIME)).filter(Boolean);
                         const depTimeDisplay = depTimes.length > 0 ? Array.from(new Set(depTimes)).join(', ') : '';
                         const arrTimeDisplay = arrTimes.length > 0 ? Array.from(new Set(arrTimes)).join(', ') : '';
@@ -4601,7 +4588,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                 <div className="space-y-2">
                                   {item.deps.map((d, dIdx) => {
                                     const famPaxInRoom = item.deps.filter(x => (x.family || '').trim() === (d.family || '').trim()).length;
-                                    const depTime = getReservationDepartureTime(d, SUBVENUE_DEPARTURE_TIME);
+                                    const depTime = takeoffTime(d);
                                     return (
                                       <div key={dIdx} className="p-2.5 rounded-xl bg-stone-50 border border-stone-300 text-stone-900 shadow-2xs space-y-1.5">
                                         <div className="font-bold text-xs text-stone-900 flex items-center justify-between">
@@ -4615,7 +4602,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                         <div className="flex items-center justify-between gap-2">
                                           <div className="inline-flex items-center gap-1.5 text-xs font-black text-amber-950 bg-amber-100/90 border border-amber-300 px-2 py-0.5 rounded-lg shadow-2xs">
                                             <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                                            <span>Departure Time: {depTime}</span>
+                                            <span>Flight takeoff: {depTime}</span>
                                           </div>
                                           <span className="font-mono text-[11px] text-stone-700">ITS: {d.itsId}</span>
                                         </div>
@@ -4642,7 +4629,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     </span>
                                   </div>
                                   {item.inHouse.map((ih, ihIdx) => {
-                                    const depTime = getReservationDepartureTime(ih, SUBVENUE_DEPARTURE_TIME);
+                                    const depTime = takeoffTime(ih);
                                     return (
                                       <div key={ihIdx} className="text-[10px] text-stone-800 bg-white p-1.5 rounded-lg border border-blue-100 flex items-center justify-between gap-2">
                                         <span className="font-semibold truncate">{ih.applicantName}</span>
@@ -4852,7 +4839,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                               {tourGroup.reservations.map((r, i) => {
                                 const paxInfo = getRoomPaxInfo(r);
                                 const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
-                                const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+                                const depTime = takeoffTime(r);
                                 return (
                                   <tr key={i} className="hover:bg-stone-50">
                                     <td className="py-2.5 px-3 font-mono font-black text-sm text-brand-700">
@@ -4937,7 +4924,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                         sortedArrivalsList.map((r, i) => {
                           const paxInfo = getRoomPaxInfo(r);
                           const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
-                          const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+                          const depTime = takeoffTime(r);
                           return (
                             <tr key={i} className="hover:bg-stone-50">
                               <td className="py-2.5 px-3 font-mono font-black text-sm text-brand-700">
@@ -5016,7 +5003,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                             <span className="text-xs text-stone-200 font-semibold">• Office: {tourGroup.officeName}</span>
                             <span className="text-[11px] font-bold text-amber-950 bg-amber-100 px-2 py-0.5 rounded flex items-center gap-1">
                               <Clock className="w-3 h-3 text-amber-800" />
-                              Departure: {tourGroup.earliestTime}{tourGroup.latestTime !== tourGroup.earliestTime ? ` to ${tourGroup.latestTime}` : ''}
+                              Flight takeoff: {tourGroup.earliestTime}{tourGroup.latestTime !== tourGroup.earliestTime ? ` to ${tourGroup.latestTime}` : ''}
                             </span>
                           </div>
                           <div className="text-xs font-bold text-stone-300">
@@ -5031,7 +5018,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                 <th className="py-2 px-3">Family # & Room Pax</th>
                                 <th className="py-2 px-3">Applicant / Guest</th>
                                 <th className="py-2 px-3">ITS ID</th>
-                                <th className="py-2 px-3">Departure Time</th>
+                                <th className="py-2 px-3">Flight Takeoff</th>
                                 <th className="py-2 px-3">Arrival Date & Time</th>
                                 <th className="py-2 px-3">Tour Ref</th>
                                 <th className="py-2 px-3">Office</th>
@@ -5041,7 +5028,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                             <tbody className="divide-y divide-stone-200">
                               {tourGroup.reservations.map((r, i) => {
                                 const paxInfo = getRoomPaxInfo(r);
-                                const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+                                const depTime = takeoffTime(r);
                                 const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
                                 return (
                                   <tr key={i} className="hover:bg-stone-50">
@@ -5108,7 +5095,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                         <th className="py-2.5 px-3">Family # & Room Pax</th>
                         <th className="py-2.5 px-3">Applicant / Guest</th>
                         <th className="py-2.5 px-3">ITS ID</th>
-                        <th className="py-2.5 px-3">Departure Time</th>
+                        <th className="py-2.5 px-3">Flight Takeoff</th>
                         <th className="py-2.5 px-3">Arrival Date & Time</th>
                         <th className="py-2.5 px-3">Tour Ref</th>
                         <th className="py-2.5 px-3">Office</th>
@@ -5119,7 +5106,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       {sortedDeparturesList.length > 0 ? (
                         sortedDeparturesList.map((r, i) => {
                           const paxInfo = getRoomPaxInfo(r);
-                          const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+                          const depTime = takeoffTime(r);
                           const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
                           return (
                             <tr key={i} className="hover:bg-stone-50">
@@ -5269,7 +5256,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                               <span>ALL SCHEDULED DEPARTURES ({departuresOnDate.length} Zaereen • {allDeparturesGroupedByTour.length} Tours)</span>
                             </div>
                             <span className="text-xs text-stone-300 font-medium">
-                              Date: {selectedDate} • Sorted by Departure Time
+                              Date: {selectedDate} • Sorted by Flight Takeoff
                             </span>
                           </div>
                           {renderDeparturesTable(allDeparturesGroupedByTour, departuresOnDate, 'All Hotels')}
@@ -6074,7 +6061,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                           {/* Tour Timings with Clock Badges */}
                           {(() => {
                             const arrTimes = tourGroup.reservations.map(r => getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME)).filter(Boolean);
-                            const depTimes = tourGroup.reservations.map(r => getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME)).filter(Boolean);
+                            const depTimes = tourGroup.reservations.map(r => takeoffTime(r)).filter(Boolean);
                             const earliestArr = arrTimes.sort((a, b) => timeStringToMinutes(a) - timeStringToMinutes(b))[0];
                             const earliestDep = depTimes.sort((a, b) => timeStringToMinutes(a) - timeStringToMinutes(b))[0];
                             return (
@@ -6157,7 +6144,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                             {tourGroup.reservations.map((r, rIdx) => {
                               const isUploaded = !!(portalUploadedMap[r.id] ?? r.isUploadedToPortal);
                               const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
-                              const depTime = getReservationDepartureTime(r, SUBVENUE_DEPARTURE_TIME);
+                              const depTime = takeoffTime(r);
                               return (
                                 <tr key={r.id || rIdx} className={`hover:bg-stone-50 ${isUploaded ? 'bg-blue-50/40' : ''}`}>
                                   <td className="py-2.5 px-3 text-center text-stone-400 font-mono text-[11px]">

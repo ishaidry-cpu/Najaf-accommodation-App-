@@ -29,10 +29,10 @@ import {
   getDistinctBuildings,
   countEffectivePax
 } from '../services/storage';
-import { checkTurnoverTimingConflict, parseTimeToMinutes } from '../utils/turnoverTiming';
+import { checkTurnoverTimingConflict, formatMinutesToTime12 } from '../utils/turnoverTiming';
 import { formatDay, segBtn, segTrack } from './RoomSpecFields';
 import { btn, btnSm, card, chip, field, fieldLabel, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel } from './ui';
-import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, departureMinutes } from '../services/stayTimes';
 import { RoomDepartures, arrivalTimeOf, departureTimeOf, formatStay, shortTour, sortByDeparture } from './RoomDepartures';
 import { TravelDetails } from './TravelDetails';
 import { entryMark } from '../utils/entryOrigin';
@@ -265,7 +265,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
         [...todayBookings].sort(
           (a, b) =>
             (b.departureDate || '').slice(0, 10).localeCompare((a.departureDate || '').slice(0, 10)) ||
-            parseTimeToMinutes(departureTimeOf(b)) - parseTimeToMinutes(departureTimeOf(a))
+            departureMinutes(b) - departureMinutes(a)
         )[0] || null;
 
       // Departures falling inside the current visible timeline range
@@ -1041,7 +1041,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                       const arrivingGuests = dayBookings.filter((r) => (r.arrivalDate || '').slice(0, 10) === dateStr);
                       const departingGuests = dayBookings
                         .filter((r) => (r.departureDate || '').slice(0, 10) === dateStr)
-                        .sort((a, b) => parseTimeToMinutes(departureTimeOf(b)) - parseTimeToMinutes(departureTimeOf(a)));
+                        .sort((a, b) => departureMinutes(b) - departureMinutes(a));
 
                       const isDepartureDay = departingGuests.length > 0;
                       const isArrivalDay = arrivingGuests.length > 0;
@@ -1074,7 +1074,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                         const arr = arrivingGuests[0];
                         const timing = checkTurnoverTimingConflict(
                           dep.departureDate,
-                          departureTimeOf(dep),
+                          formatMinutesToTime12(departureMinutes(dep)),
                           arr.arrivalDate,
                           arrivalTimeOf(arr),
                           dep.applicantName,
@@ -1092,7 +1092,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                             title={
                               isLate
                                 ? timing.message
-                                : `Same-Day Turnover: ${dep.applicantName} checking out (${timing.depTimeFormatted}) -> Room cleaning -> ${arr.applicantName} checking in (${timing.arrTimeFormatted})!`
+                                : `Same-Day Turnover: ${dep.applicantName} leaving (flight takeoff: ${departureTimeOf(dep)}) -> Room cleaning -> ${arr.applicantName} checking in (${timing.arrTimeFormatted})!`
                             }
                           >
                             <div
@@ -1107,7 +1107,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                                 </span>
                               </div>
                               <div className={`${cellSub} flex flex-wrap items-center justify-center gap-x-1`}>
-                                <span className="whitespace-nowrap">{shortTime(timing.depTimeFormatted)}</span>
+                                <span className="whitespace-nowrap">{shortTime(departureTimeOf(dep))}</span>
                                 <ArrowRight className="w-3 h-3 shrink-0 opacity-70" />
                                 <span className="whitespace-nowrap">{shortTime(timing.arrTimeFormatted)}</span>
                               </div>
@@ -1132,8 +1132,8 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                                 <LogOut className="w-3 h-3 shrink-0" />
                                 <span className="truncate">{dep.applicantName}</span>
                               </div>
-                              <span className={`${cellSub} max-w-full truncate`} title={`Departure time: ${depTime}`}>
-                                Out {depTime}
+                              <span className={`${cellSub} max-w-full truncate`} title={`Flight takeoff: ${depTime}`}>
+                                {depTime}
                               </span>
                             </div>
                           </td>
