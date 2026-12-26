@@ -2083,7 +2083,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                   <dt className="flex items-center gap-1.5 text-xs text-stone-500">
                                     Departure
                                     {state.departed.includes(booking) ? (
-                                      <span className={chip('neutral')}>Left at {formatTime(new Date(departureMoment(booking)).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Baghdad' }))}</span>
+                                      <span className={chip('neutral')}>Left the room {formatStay(new Date(departureMoment(booking)).toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' }), new Date(departureMoment(booking)).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Baghdad' }))}</span>
                                     ) : (booking.departureDate || '').slice(0, 10) === selectedDate && (
                                       <span className={chip('wait')}>Leaving {isToday ? 'today' : 'this day'}</span>
                                     )}

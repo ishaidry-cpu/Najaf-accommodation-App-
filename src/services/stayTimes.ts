@@ -36,7 +36,7 @@ export function timeOptionsWith(current?: string): string[] {
 }
 
 /** The parts of a stay that say when it leaves its room. */
-type DepartingStay = { departureDate?: string; departureTime?: string; departureTravel?: { kind: string; localTime?: string }[] };
+type DepartingStay = { departureDate?: string; departureTime?: string; departureTravel?: { kind: string; location?: string; localTime?: string }[] };
 
 /** Minutes after midnight for `08:00 AM`, `16:00`, `4:00 pm` and the like; undefined when unreadable. */
 function minutesOf(value?: string): number | undefined {
@@ -69,27 +69,32 @@ export function takeoffTime(r?: DepartingStay | null): string {
 /** The take-off times of several zaereen (a room, a slip line), each once. */
 export const takeoffTimes = (list: DepartingStay[]): string => [...new Set(list.map(takeoffTime))].join(', ');
 
+/** How long before take-off zaereen leave their room: 4 hours for Najaf Airport, 8 for Baghdad (any other airport). */
+const hoursBeforeTakeoff = (location?: string) => (/najaf/i.test(location || '') ? 4 : 8);
+
 /**
- * Minutes after midnight when a stay leaves its room, for sorting and turnover checks: the flight's take-off on the
- * departure day when NKERP's travel plan has one, else the first other travel leg that day, else the stay's
- * departure time (08:00 AM when none is set; NKERP's bare 23:59 means "unknown").
+ * When a stay leaves its room, in minutes after midnight of the departure day: 4 or 8 hours before its flight takes
+ * off (negative when that is the evening before), else its check-out time, also for Saffan and another subvenue
+ * (08:00 AM when none is set; NKERP's bare 23:59 means "unknown").
  */
 export function departureMinutes(r: DepartingStay): number {
-  const legs = departureLegs(r);
-  const leg = legs.find((l) => l.kind === 'flight') || legs[0];
-  if (leg) return Number(leg.localTime!.slice(11, 13)) * 60 + Number(leg.localTime!.slice(14, 16));
+  const flight = departureLegs(r).find((l) => l.kind === 'flight');
+  if (flight) return minutesOf(flight.localTime!.slice(11, 16))! - hoursBeforeTakeoff(flight.location) * 60;
   const own = String(r.departureTime || '').trim();
   return (/^(23:59|11:59\s*pm)$/i.test(own) ? undefined : minutesOf(own)) ?? minutesOf(SUBVENUE_DEPARTURE_TIME)!;
+}
+
+/** departureMinutes as `HH:MM` for same-day turnover checks; 00:00 when they left the evening before. */
+export function roomLeaveTime(r: DepartingStay): string {
+  const minutes = Math.max(0, departureMinutes(r));
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }
 
 /** The moment (epoch ms) a stay leaves its room, in Najaf (Baghdad, UTC+3) time. NaN without a departure date. */
 export function departureMoment(r: DepartingStay): number {
   const date = String(r.departureDate || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
-  const minutes = departureMinutes(r);
-  const hh = String(Math.floor(minutes / 60)).padStart(2, '0');
-  const mm = String(minutes % 60).padStart(2, '0');
-  return Date.parse(`${date}T${hh}:${mm}:00+03:00`);
+  return Date.parse(`${date}T00:00:00+03:00`) + departureMinutes(r) * 60_000;
 }
 
 /** True once a stay that leaves on `date` has reached its departure moment by `now` (epoch ms). */

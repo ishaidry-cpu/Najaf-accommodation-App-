@@ -225,7 +225,7 @@ export function checkTurnoverTimingConflict(
   const arrName = arrGuestName ? `"${arrGuestName}"` : 'Arriving guest';
 
   // Always allow allocation with notice mentioning hour difference
-  const message = `Same-Day Turnover Notice on ${dDate}: Departing pax ${depName} departs at ${depFormatted} and arriving pax ${arrName} arrives at ${arrFormatted} (${diffHoursText} hour difference, departure is ${diffHoursText}h later than arrival). Click Okay to allow allocation.`;
+  const message = `Same-Day Turnover Notice on ${dDate}: Departing pax ${depName} leaves the room at ${depFormatted} and arriving pax ${arrName} arrives at ${arrFormatted} (${diffHoursText} hour difference, the room is free ${diffHoursText}h after arrival). Click Okay to allow allocation.`;
   return {
     isSameDateTurnover: true,
     date: dDate,

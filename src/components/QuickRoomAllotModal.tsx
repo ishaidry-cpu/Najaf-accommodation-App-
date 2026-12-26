@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Search, Users, CheckCircle2, AlertCircle, X, Sparkles, ArrowRight, ArrowRightLeft } from 'lucide-react';
 import { Room, Reservation } from '../types';
 import { familyGroups, groupOf } from '../utils/familyGroups';
-import { takeoffTime } from '../services/stayTimes';
+import { roomLeaveTime, takeoffTime } from '../services/stayTimes';
 import type { SwitchRoomTarget } from './SwitchRoomModal';
 import {
   getRoomBedCount,
@@ -191,7 +191,7 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
         allotMode === 'single' ? targetReservation.id : undefined,
         false,
         targetReservation.arrivalTime,
-        targetReservation.departureTime,
+        roomLeaveTime(targetReservation),
         targetReservation.applicantName,
         targetReservation.family,
         targetReservation.tourRefNo
@@ -711,8 +711,8 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
                             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                             <span>
                               {isSevereConflict
-                                ? `Turnover conflict: departure is ${timingDiffHours}h after arrival (over 15h)`
-                                : `Same-day turnover: departure is ${timingDiffHours}h after arrival`}
+                                ? `Turnover conflict: room is free ${timingDiffHours}h after arrival (over 15h)`
+                                : `Same-day turnover: room is free ${timingDiffHours}h after arrival`}
                             </span>
                           </div>
                         )}
@@ -797,8 +797,8 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
                 <div className="min-w-0 text-[13px] leading-relaxed">
                   <p className="font-semibold">
                     {selectedUsable.isSevereConflict
-                      ? `Turnover conflict in room ${selectedUsable.room.roomNumber}: departure is ${selectedUsable.timingDiffHours}h after arrival (over 15h)`
-                      : `Same-day turnover in room ${selectedUsable.room.roomNumber}: departure is ${selectedUsable.timingDiffHours}h after arrival`}
+                      ? `Turnover conflict in room ${selectedUsable.room.roomNumber}: room is free ${selectedUsable.timingDiffHours}h after arrival (over 15h)`
+                      : `Same-day turnover in room ${selectedUsable.room.roomNumber}: room is free ${selectedUsable.timingDiffHours}h after arrival`}
                   </p>
                   {selectedUsable.conflictReason && <p className="mt-0.5">{selectedUsable.conflictReason}</p>}
                 </div>

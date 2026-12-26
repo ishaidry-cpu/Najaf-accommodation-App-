@@ -10,6 +10,7 @@ import {
   countEffectivePax
 } from '../utils/turnoverTiming';
 import { normalizeDate } from './excelService';
+import { roomLeaveTime } from './stayTimes';
 
 export { isInfant, getReservationEffectivePax, countEffectivePax };
 
@@ -950,7 +951,7 @@ export function checkRoomAllotmentAvailability(
     if (existDepDate === candidateArrDate && candidateArrDate !== '') {
       const conflict = checkTurnoverTimingConflict(
         existDepDate,
-        existingRes.departureTime || existingRes.rawDepartureStr,
+        roomLeaveTime(existingRes),
         candidateArrDate,
         arrivalTime,
         existingRes.applicantName,

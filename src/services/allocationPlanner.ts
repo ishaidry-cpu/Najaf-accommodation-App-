@@ -25,6 +25,7 @@
  */
 import type { Reservation, Room } from '../types';
 import { checkTurnoverTimingConflict, getReservationEffectivePax, isInfant } from '../utils/turnoverTiming';
+import { roomLeaveTime } from './stayTimes';
 import { type FamilyGroup, familyGroups, groupOf } from '../utils/familyGroups';
 import {
   AMATULLAH_VENUES, APPROVAL_ROOMS, DEFAULT_PLANNER_RULES, GENDER_OVERFLOW, type PlannerRules, genderLetter, genderRoomOf, genderRooms,
@@ -203,16 +204,15 @@ const isAdult = (m: { age: string }) => !(ageNum(m.age) < 12);
 const genderOf = (g: string) => (/^f/i.test(g) ? 'F' : /^m/i.test(g) ? 'M' : '');
 
 /**
- * The time a zair actually arrives or leaves. NKERP fills an unknown departure with 23:59 (end of day), so the
- * travel plan's time is used when there is one, and a bare 23:59 is treated as unknown.
+ * The time a zair actually arrives in or leaves the room (see roomLeaveTime). An arrival takes the travel plan's time
+ * when there is one, and NKERP's bare 23:59 (end of day) is treated as unknown.
  */
 export function stayTime(r: Reservation, kind: 'arrival' | 'departure'): string | undefined {
-  const date = kind === 'arrival' ? day(r.arrivalDate) : day(r.departureDate);
-  const legs = (kind === 'arrival' ? r.arrivalTravel : r.departureTravel) || [];
-  const leg = legs.find((l) => l.localTime && day(l.localTime) === date);
+  if (kind === 'departure') return roomLeaveTime(r);
+  const leg = (r.arrivalTravel || []).find((l) => l.localTime && day(l.localTime) === day(r.arrivalDate));
   const fromLeg = leg?.localTime && /T(\d\d:\d\d)/.exec(leg.localTime)?.[1];
   if (fromLeg) return fromLeg;
-  const raw = String((kind === 'arrival' ? r.arrivalTime : r.departureTime) || '').trim();
+  const raw = String(r.arrivalTime || '').trim();
   if (!raw || /^(23:59|11:59\s*pm)$/i.test(raw)) return undefined;
   return raw;
 }

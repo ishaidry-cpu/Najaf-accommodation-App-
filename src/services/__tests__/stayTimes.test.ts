@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { departureMoment, hasLeft, takeoffTime, takeoffTimes } from '../stayTimes.ts';
+import { departureMoment, hasLeft, roomLeaveTime, takeoffTime, takeoffTimes } from '../stayTimes.ts';
 
 const at = (iso: string) => Date.parse(iso + '+03:00');
 
-test('the flight take-off decides when a zair leaves the room', () => {
+test('a zair leaves the room 4 hours before a Najaf flight', () => {
   const stay = {
     departureDate: '2026-12-15',
     departureTime: '08:00 AM',
@@ -13,9 +13,9 @@ test('the flight take-off decides when a zair leaves the room', () => {
       { kind: 'flight', serviceDate: '2026-12-15', location: 'Najaf Airport', localTime: '2026-12-15T16:00' },
     ],
   };
-  assert.equal(departureMoment(stay), at('2026-12-15T16:00:00'));
-  assert.equal(hasLeft(stay, '2026-12-15', at('2026-12-15T15:59:00')), false);
-  assert.equal(hasLeft(stay, '2026-12-15', at('2026-12-15T16:00:00')), true);
+  assert.equal(departureMoment(stay), at('2026-12-15T12:00:00'));
+  assert.equal(hasLeft(stay, '2026-12-15', at('2026-12-15T11:59:00')), false);
+  assert.equal(hasLeft(stay, '2026-12-15', at('2026-12-15T12:00:00')), true);
 });
 
 test('without travel legs the stay time is used, and 08:00 AM when none is set', () => {
@@ -38,4 +38,16 @@ test('the time shown is the flight take-off, never the check-out time', () => {
   assert.equal(takeoffTime(stay(leg('flight', '2026-12-14T16:00'))), '—');
   assert.equal(takeoffTime(undefined), '—');
   assert.equal(takeoffTimes([stay(leg('flight', '2026-12-15T04:20')), stay(leg('flight', '2026-12-15T04:20')), stay(leg('saffan', '2026-12-15T10:00'))]), '04:20 AM, No flight');
+});
+
+test('the room is left 8 hours before a Baghdad flight, and at check-out for Saffan and Karbala', () => {
+  const by = (kind: string, location: string, time: string) =>
+    ({ departureDate: '2026-12-15', departureTime: '08:00 AM', departureTravel: [{ kind, location, localTime: `2026-12-15T${time}` }] });
+  assert.equal(roomLeaveTime(by('flight', 'Baghdad Airport', '22:30')), '14:30');
+  assert.equal(roomLeaveTime(by('flight', 'Najaf Airport', '22:30')), '18:30');
+  assert.equal(roomLeaveTime(by('saffan', 'Saffan', '10:00')), '08:00');
+  assert.equal(roomLeaveTime(by('subvenue', 'KARBALA', '12:00')), '08:00');
+  // A 04:20 flight from Baghdad: they left the evening before, so the room is free all day.
+  assert.equal(departureMoment(by('flight', 'Baghdad Airport', '04:20')), at('2026-12-14T20:20:00'));
+  assert.equal(roomLeaveTime(by('flight', 'Baghdad Airport', '04:20')), '00:00');
 });

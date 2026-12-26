@@ -76,6 +76,7 @@ import { AccountsRequestSlipModal } from './components/AccountsRequestSlipModal'
 import { CategoriesModal } from './components/CategoriesModal';
 import { PdfExportModal } from './components/PdfExportModal';
 import { PdfExportOptions } from './services/pdfExport';
+import { roomLeaveTime } from './services/stayTimes';
 import { RoleManagementModal } from './components/RoleManagementModal';
 import { QuickRoomAllotModal } from './components/QuickRoomAllotModal';
 import { SwitchRoomModal, SwitchRoomTarget } from './components/SwitchRoomModal';
@@ -230,7 +231,7 @@ export default function App() {
     const first = members[0];
     const pax = countEffectivePax(members);
     const check = checkRoomAllotmentAvailability(room.building, room.roomNumber, first.arrivalDate, first.departureDate, rooms, pool, pax,
-      undefined, true, first.arrivalTime, first.departureTime, first.applicantName, first.family, first.tourRefNo);
+      undefined, true, first.arrivalTime, roomLeaveTime(first), first.applicantName, first.family, first.tourRefNo);
     return [...checkManualRoomRules(room, members, pool, rooms, plannerRulesRef.current), ...availabilityWarnings(check, `${room.building} ${room.roomNumber}`, pax)];
   };
 

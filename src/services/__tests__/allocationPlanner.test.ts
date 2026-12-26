@@ -244,7 +244,7 @@ describe('AI allocation planner', () => {
   });
 
   it('reads real travel times and ignores the 23:59 end-of-day placeholder', () => {
-    assert.equal(stayTime(guest({ departureTime: '23:59' }), 'departure'), undefined);
+    assert.equal(stayTime(guest({ departureTime: '23:59' }), 'departure'), '08:00');
     assert.equal(stayTime(guest({ departureTime: '23:59', departureDate: '2026-11-25',
       departureTravel: [{ kind: 'subvenue', serviceDate: '2026-11-25', location: 'KARBALA', localTime: '2026-11-25T08:00' }] }), 'departure'), '08:00');
   });

@@ -859,10 +859,10 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       if (maxDepM > minArrM) {
         const diffHours = Math.round(((maxDepM - minArrM) / 60) * 10) / 10;
         if (diffHours > 15) {
-          actionLabel = `⛔ CRITICAL OVERLAP (Dep > Arr by ${diffHours}h > 15h)`;
+          actionLabel = `⛔ CRITICAL OVERLAP (Room free ${diffHours}h after arrival, over 15h)`;
           actionBadge = 'bg-rose-100 text-rose-950 border-rose-400 font-extrabold ring-1 ring-rose-400';
         } else {
-          actionLabel = `⚠️ TIMING WARNING (Dep > Arr by ${diffHours}h)`;
+          actionLabel = `⚠️ TIMING WARNING (Room free ${diffHours}h after arrival)`;
           actionBadge = 'bg-amber-100 text-amber-950 border-amber-400 font-extrabold ring-1 ring-amber-400';
         }
       } else {

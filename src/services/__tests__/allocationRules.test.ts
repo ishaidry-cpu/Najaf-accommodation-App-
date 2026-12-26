@@ -330,6 +330,17 @@ describe('Manual allotment by the Admin: rules are warnings, never blocks', () =
     assert.deepEqual(availabilityWarnings(checkRoomAllotmentAvailability('Burhani', '301', '2026-11-22', '2026-11-25', rooms, [], 1, undefined, true), 'Burhani 301', 1), []);
   });
 
+  it('warns about a same-day turnover from when the previous guests leave the room, not from their take-off', () => {
+    const rooms = [room('Burhani', '301', 2)];
+    const warnFor = (location: string, time: string) => availabilityWarnings(checkRoomAllotmentAvailability('Burhani', '301', '2026-11-25', '2026-11-28', rooms,
+      [guest({ building: 'Burhani', roomNumber: '301', arrivalDate: '2026-11-22', departureDate: '2026-11-25', departureTime: '08:00 AM',
+        departureTravel: [{ kind: 'flight', serviceDate: '2026-11-25', location, localTime: `2026-11-25T${time}` }] })], 1, undefined, true, '10:00 AM'), 'Burhani 301', 1);
+    assert.deepEqual(rulesOf(warnFor('Baghdad Airport', '04:20')), []);
+    assert.deepEqual(rulesOf(warnFor('Baghdad Airport', '17:00')), []);
+    assert.deepEqual(rulesOf(warnFor('Najaf Airport', '17:00')), ['same-day-turnover']);
+    assert.match(warnFor('Baghdad Airport', '22:30')[0].detail, /leaves the room at 02:30 PM/);
+  });
+
   it('lets the Admin pick a hard-blocked room in the planner with the rules named, and keeps the override on re-plan', () => {
     const family = [guest({ family: 'F-1' }), guest({ family: 'F-1', gender: 'Female' })];
     const kunOnly = BADRI.filter((r) => ['103', '107'].includes(r.roomNumber));

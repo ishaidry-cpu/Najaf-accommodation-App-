@@ -29,10 +29,10 @@ import {
   getDistinctBuildings,
   countEffectivePax
 } from '../services/storage';
-import { checkTurnoverTimingConflict, formatMinutesToTime12 } from '../utils/turnoverTiming';
+import { checkTurnoverTimingConflict } from '../utils/turnoverTiming';
 import { formatDay, segBtn, segTrack } from './RoomSpecFields';
 import { btn, btnSm, card, chip, field, fieldLabel, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel } from './ui';
-import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, departureMinutes } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, departureMinutes, roomLeaveTime } from '../services/stayTimes';
 import { RoomDepartures, arrivalTimeOf, departureTimeOf, formatStay, shortTour, sortByDeparture } from './RoomDepartures';
 import { TravelDetails } from './TravelDetails';
 import { entryMark } from '../utils/entryOrigin';
@@ -1074,7 +1074,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                         const arr = arrivingGuests[0];
                         const timing = checkTurnoverTimingConflict(
                           dep.departureDate,
-                          formatMinutesToTime12(departureMinutes(dep)),
+                          roomLeaveTime(dep),
                           arr.arrivalDate,
                           arrivalTimeOf(arr),
                           dep.applicantName,
