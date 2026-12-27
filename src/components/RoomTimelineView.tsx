@@ -1005,7 +1005,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                           </div>
                           {vacInfo?.nextDepartureZaer && (
                             <div
-                              className="text-xs text-stone-500 truncate tabular-nums"
+                              className="text-xs text-stone-500 line-clamp-2 tabular-nums"
                               title={`Last to leave: ${vacInfo.nextDepartureZaer}, ${formatStay(vacInfo.nextDepartureDate, vacInfo.nextDepartureTime)}`}
                             >
                               {vacInfo.nextDepartureTime ? `${vacInfo.nextDepartureTime} · ` : ''}
@@ -1092,7 +1092,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                             title={
                               isLate
                                 ? timing.message
-                                : `Same-Day Turnover: ${dep.applicantName} leaving (flight takeoff: ${departureTimeOf(dep)}) -> Room cleaning -> ${arr.applicantName} checking in (${timing.arrTimeFormatted})!`
+                                : `Same-Day Turnover: ${dep.applicantName} leaving (${departureTimeOf(dep)}) -> Room cleaning -> ${arr.applicantName} checking in (${timing.arrTimeFormatted})!`
                             }
                           >
                             <div
@@ -1107,7 +1107,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                                 </span>
                               </div>
                               <div className={`${cellSub} flex flex-wrap items-center justify-center gap-x-1`}>
-                                <span className="whitespace-nowrap">{shortTime(departureTimeOf(dep))}</span>
+                                <span>{shortTime(departureTimeOf(dep))}</span>
                                 <ArrowRight className="w-3 h-3 shrink-0 opacity-70" />
                                 <span className="whitespace-nowrap">{shortTime(timing.arrTimeFormatted)}</span>
                               </div>
@@ -1132,7 +1132,7 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                                 <LogOut className="w-3 h-3 shrink-0" />
                                 <span className="truncate">{dep.applicantName}</span>
                               </div>
-                              <span className={`${cellSub} max-w-full truncate`} title={`Flight takeoff: ${depTime}`}>
+                              <span className={cellSub} title={`Departure: ${depTime}`}>
                                 {depTime}
                               </span>
                             </div>

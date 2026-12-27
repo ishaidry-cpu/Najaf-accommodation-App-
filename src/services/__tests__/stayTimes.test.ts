@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { departureMoment, hasLeft, roomLeaveTime, takeoffTime, takeoffTimes } from '../stayTimes.ts';
+import { departureMoment, hasLeft, roomLeaveTime, departurePoint, departurePoints } from '../stayTimes.ts';
 
 const at = (iso: string) => Date.parse(iso + '+03:00');
 
@@ -28,16 +28,18 @@ test('a stay leaving on another day has not left', () => {
   assert.equal(hasLeft({ departureDate: '2026-12-16' }, '2026-12-15', at('2026-12-15T23:00:00')), false);
 });
 
-test('the time shown is the flight take-off, never the check-out time', () => {
+test('a departure shows its point and time, never the check-out time or "No flight"', () => {
   const leg = (kind: string, localTime?: string) => ({ kind, serviceDate: '2026-12-15', location: 'x', localTime });
   const stay = (...departureTravel: ReturnType<typeof leg>[]) => ({ departureDate: '2026-12-15', departureTime: '08:00 AM', departureTravel });
-  assert.equal(takeoffTime(stay(leg('land', '2026-12-15T12:00'), leg('flight', '2026-12-15T16:05'))), '04:05 PM');
-  assert.equal(takeoffTime(stay(leg('flight', '2026-12-15T21:00'), leg('flight', '2026-12-15T04:20'))), '04:20 AM / 09:00 PM');
-  assert.equal(takeoffTime(stay(leg('subvenue', '2026-12-15T08:00'))), 'No flight');
-  assert.equal(takeoffTime(stay()), '—');
-  assert.equal(takeoffTime(stay(leg('flight', '2026-12-14T16:00'))), '—');
-  assert.equal(takeoffTime(undefined), '—');
-  assert.equal(takeoffTimes([stay(leg('flight', '2026-12-15T04:20')), stay(leg('flight', '2026-12-15T04:20')), stay(leg('saffan', '2026-12-15T10:00'))]), '04:20 AM, No flight');
+  assert.equal(departurePoint(stay(leg('land', '2026-12-15T12:00'), leg('flight', '2026-12-15T16:05'))), 'x – 4:05 PM');
+  assert.equal(departurePoint(stay(leg('flight', '2026-12-15T21:00'), leg('flight', '2026-12-15T04:20'))), 'x – 4:20 AM / x – 9:00 PM');
+  assert.equal(departurePoint(stay(leg('subvenue', '2026-12-15T08:00'))), 'Subvenue – 8:00 AM');
+  assert.equal(departurePoint(stay(leg('subvenue'))), 'Subvenue – 8:00 AM');
+  assert.equal(departurePoint(stay(leg('saffan', '2026-12-15T10:00'))), 'Safwan – 11:00 AM');
+  assert.equal(departurePoint(stay()), '—');
+  assert.equal(departurePoint(stay(leg('flight', '2026-12-14T16:00'))), '—');
+  assert.equal(departurePoint(undefined), '—');
+  assert.equal(departurePoints([stay(leg('flight', '2026-12-15T04:20')), stay(leg('flight', '2026-12-15T04:20')), stay(leg('saffan', '2026-12-15T10:00'))]), 'x – 4:20 AM, Safwan – 11:00 AM');
 });
 
 test('the room is left 8 hours before a Baghdad flight, and at check-out for Saffan and Karbala', () => {

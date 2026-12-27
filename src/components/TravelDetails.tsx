@@ -1,4 +1,5 @@
 import React from 'react';
+import { FIXED_DEPARTURES } from '../services/stayTimes';
 import type { TravelLeg } from '../types';
 
 /** `28 Nov` for a `YYYY-MM-DD` date (UTC, so the day never shifts). */
@@ -27,9 +28,11 @@ export function TravelDetails({ legs, date, direction, flush }: {
     <ul className={`mt-0.5 space-y-0.5 text-xs leading-snug text-stone-600 ${flush ? '' : 'px-1.5'}`}>
       {visible.map((leg) => {
         const kind = leg.kind === 'subvenue' ? 'SBVN' : leg.kind === 'flight' ? 'Flight' : leg.kind === 'land' ? 'Land' : '';
-        const route = leg.location && `${incoming ? 'from' : 'to'} ${leg.location}`;
-        const time = leg.localTime?.slice(11, 16);
-        const eventDate = leg.localTime?.slice(0, 10);
+        const place = leg.kind === 'saffan' ? 'Safwan' : leg.location;
+        const route = place && `${incoming ? 'from' : 'to'} ${place}`;
+        const fixed = incoming ? undefined : FIXED_DEPARTURES[leg.kind]?.time;
+        const time = fixed ?? leg.localTime?.slice(11, 16);
+        const eventDate = fixed ? leg.serviceDate : leg.localTime?.slice(0, 10);
         const event = leg.kind === 'flight' ? (incoming ? 'lands' : 'takes off') : (incoming ? 'arrival' : 'departure');
         return (
           <li key={JSON.stringify(leg)} className="break-words">

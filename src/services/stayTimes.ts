@@ -36,7 +36,7 @@ export function timeOptionsWith(current?: string): string[] {
 }
 
 /** The parts of a stay that say when it leaves its room. */
-type DepartingStay = { departureDate?: string; departureTime?: string; departureTravel?: { kind: string; location?: string; localTime?: string }[] };
+type DepartingStay = { departureDate?: string; departureTime?: string; departureTravel?: { kind: string; serviceDate?: string; location?: string; localTime?: string }[] };
 
 /** Minutes after midnight for `08:00 AM`, `16:00`, `4:00 pm` and the like; undefined when unreadable. */
 function minutesOf(value?: string): number | undefined {
@@ -46,35 +46,46 @@ function minutesOf(value?: string): number | undefined {
   return ((Number(m[1]) % 12) + (meridiem === 'PM' ? 12 : 0)) * 60 + Number(m[2]);
 }
 
+/** Zaereen leaving by Safwan or to another subvenue always read these, whatever time NKERP's transport list holds. */
+export const FIXED_DEPARTURES: Record<string, { point: string; time: string }> = {
+  saffan: { point: 'Safwan', time: '11:00 AM' },
+  subvenue: { point: 'Subvenue', time: '8:00 AM' },
+};
+
 /** The travel legs that leave on the stay's departure day, earliest first. */
 const departureLegs = (r: DepartingStay) => {
   const date = String(r.departureDate || '').slice(0, 10);
   return (r.departureTravel || [])
-    .filter((l) => l.localTime?.slice(0, 10) === date && /T\d\d:\d\d/.test(l.localTime))
-    .sort((a, b) => a.localTime!.localeCompare(b.localTime!));
+    .filter((l) => (FIXED_DEPARTURES[l.kind] ? l.serviceDate === date : l.localTime?.slice(0, 10) === date && /T\d\d:\d\d/.test(l.localTime)))
+    .sort((a, b) => (a.localTime ?? '').localeCompare(b.localTime ?? ''));
 };
 
 /**
- * The departure time every screen, slip and report shows: the flight's take-off from NKERP's travel details, never
- * the accommodation check-out time. `No flight` when the tour leaves another way (land, Saffan, another subvenue) and
- * `—` when NKERP holds no travel for that day. A tour with two flights that day shows both, as NKERP lists them by tour.
+ * Where a stay departs from and when, as every screen, slip and report shows it: `Najaf Airport – 4:05 PM` (the
+ * flight's take-off from NKERP's travel details), `Safwan – 11:00 AM` or `Subvenue – 8:00 AM`. Never the accommodation
+ * check-out time; `—` when NKERP holds no travel for that day. A tour with two flights that day shows both, as NKERP
+ * lists them by tour.
  */
-export function takeoffTime(r?: DepartingStay | null): string {
+export function departurePoint(r?: DepartingStay | null): string {
   const legs = r ? departureLegs(r) : [];
-  if (!legs.length) return '—';
-  const times = legs.filter((l) => l.kind === 'flight').map((l) => normalizeTime(l.localTime!.slice(11, 16)));
-  return [...new Set(times)].join(' / ') || 'No flight';
+  const flights = legs.filter((l) => l.kind === 'flight');
+  const points = (flights.length ? flights : legs).map((l) => {
+    const { point, time } = FIXED_DEPARTURES[l.kind] ??
+      { point: l.location || 'Airport', time: normalizeTime(l.localTime!.slice(11, 16)).replace(/^0/, '') };
+    return `${point} – ${time}`;
+  });
+  return [...new Set(points)].join(' / ') || '—';
 }
 
-/** The take-off times of several zaereen (a room, a slip line), each once. */
-export const takeoffTimes = (list: DepartingStay[]): string => [...new Set(list.map(takeoffTime))].join(', ');
+/** The departure points of several zaereen (a room, a slip line), each once. */
+export const departurePoints = (list: DepartingStay[]): string => [...new Set(list.map(departurePoint))].join(', ');
 
 /** How long before take-off zaereen leave their room: 4 hours for Najaf Airport, 8 for Baghdad (any other airport). */
 const hoursBeforeTakeoff = (location?: string) => (/najaf/i.test(location || '') ? 4 : 8);
 
 /**
  * When a stay leaves its room, in minutes after midnight of the departure day: 4 or 8 hours before its flight takes
- * off (negative when that is the evening before), else its check-out time, also for Saffan and another subvenue
+ * off (negative when that is the evening before), else its check-out time, also for Safwan and another subvenue
  * (08:00 AM when none is set; NKERP's bare 23:59 means "unknown").
  */
 export function departureMinutes(r: DepartingStay): number {

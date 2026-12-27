@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Reservation } from '../src/types/index.js';
-import { takeoffTime } from '../src/services/stayTimes.js';
+import { departurePoint } from '../src/services/stayTimes.js';
 import { guests, read, transaction, write } from './accommodation-store.js';
 
 export interface SlipPax { reservationId: string; its: string; name: string; tour: string; office: string;
@@ -42,7 +42,7 @@ export function recordSlip(input: unknown, now = Date.now()): SlipRecord {
       if (!r) throw new SlipError('A zair on this slip is no longer in the app. Reload and try again.');
       return { reservationId: id, its: String(r.itsId ?? ''), name: r.applicantName || '', tour: r.tourRefNo || r.tourId || '',
         office: r.officeName || '', arrival: [r.arrivalDate, r.arrivalTime].filter(Boolean).join(' '),
-        departure: [r.departureDate, takeoffTime(r)].filter(Boolean).join(' '),
+        departure: [r.departureDate, departurePoint(r)].filter(Boolean).join(' '),
         room: [r.building, r.roomNumber].filter(Boolean).join(' '), category: r.category || '', moneyGiven: r.moneyGiven || 'No' };
     });
     const key = createHash('sha256').update(JSON.stringify([slipNo, [...ids].sort()])).digest('hex').slice(0, 24);

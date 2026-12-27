@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { ArrowRightLeft, Search, Users, User, CheckCircle2, AlertTriangle, X, Lock, ArrowRight } from 'lucide-react';
 import { Room, Reservation } from '../types';
-import { takeoffTime } from '../services/stayTimes';
+import { departurePoint } from '../services/stayTimes';
 import {
   getRoomBookingsForDuration,
   countEffectivePax,
@@ -439,7 +439,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                 {primary.arrivalTime ? `, ${showTime(primary.arrivalTime)}` : ''}
                 <ArrowRight className="inline w-3.5 h-3.5 mx-1 -mt-0.5 text-stone-500" aria-label="to" />
                 {showDate(departureDate)}
-                , {takeoffTime(primary)}
+                , {departurePoint(primary)}
                 {' · '}
                 {requestedPax} bed{requestedPax === 1 ? '' : 's'} needed
               </span>

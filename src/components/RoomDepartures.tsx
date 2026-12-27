@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Reservation } from '../types';
 import { extractCleanTime } from '../utils/turnoverTiming';
-import { SUBVENUE_ARRIVAL_TIME, takeoffTime } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, departurePoint } from '../services/stayTimes';
 import { formatDay } from './BuildingBoard';
 import { TravelDetails, travelLegsOn } from './TravelDetails';
 import { chip, panel } from './ui';
@@ -12,11 +12,11 @@ import { chip, panel } from './ui';
 /* both places.                                                         */
 /* ------------------------------------------------------------------ */
 
-/** `23:59`, `11:00 AM`, `06:00 pm` and the like read `11:59 PM`; anything unrecognised is shown as it is. */
+/** `23:59`, `11:00 AM`, `06:00 pm` and the like read `11:59 PM`; anything else, and a departure point with its time, is shown as it is. */
 export const formatTime = (value?: string | null): string => {
   const raw = String(value ?? '').trim();
-  if (!raw) return '';
-  return raw.split(' / ').map((t) => extractCleanTime(t, undefined, undefined, t).replace(/^0(?=\d:)/, '')).join(' / ');
+  if (raw.includes(' – ')) return raw;
+  return extractCleanTime(raw, undefined, undefined, raw).replace(/^0(?=\d:)/, '');
 };
 
 /** A day and, when there is one, its time: `28 Nov, 11:00 AM`. */
@@ -28,8 +28,8 @@ export const formatStay = (date?: string | null, time?: string | null): string =
 
 /** A stay's arrival time as the app uses it: the saved time, or the subvenue default. */
 export const arrivalTimeOf = (r: Pick<Reservation, 'arrivalTime'>): string => formatTime(r.arrivalTime || SUBVENUE_ARRIVAL_TIME);
-/** A stay's departure time as the app shows it: its flight's take-off (see takeoffTime). */
-export const departureTimeOf = (r: Pick<Reservation, 'departureDate' | 'departureTravel'>): string => formatTime(takeoffTime(r));
+/** A stay's departure as the app shows it: where from and when (see departurePoint). */
+export const departureTimeOf = (r: Pick<Reservation, 'departureDate' | 'departureTravel'>): string => departurePoint(r);
 
 /** Tour IDs all start `NKERP/TOUR/`; tight lists show the part that differs (the full ID stays in the tooltip). */
 export const shortTour = (id?: string | null): string => String(id ?? '').trim().replace(/^NKERP\/TOUR\//i, '');

@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Search, Users, CheckCircle2, AlertCircle, X, Sparkles, ArrowRight, ArrowRightLeft } from 'lucide-react';
 import { Room, Reservation } from '../types';
 import { familyGroups, groupOf } from '../utils/familyGroups';
-import { roomLeaveTime, takeoffTime } from '../services/stayTimes';
+import { roomLeaveTime, departurePoint } from '../services/stayTimes';
 import type { SwitchRoomTarget } from './SwitchRoomModal';
 import {
   getRoomBedCount,
@@ -456,7 +456,7 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
                   <span className="block text-xs text-stone-500">
                     {[
                       targetReservation.arrivalTime && `arrives ${showTime(targetReservation.arrivalTime)}`,
-                      `flight takeoff: ${takeoffTime(targetReservation)}`,
+                      `departs: ${departurePoint(targetReservation)}`,
                     ]
                       .filter(Boolean)
                       .join(', ')}

@@ -57,7 +57,7 @@ import {
   modalClose,
   modalFooter,
 } from './ui';
-import { SUBVENUE_ARRIVAL_TIME, departureMoment, hasLeft, takeoffTime } from '../services/stayTimes';
+import { SUBVENUE_ARRIVAL_TIME, departureMoment, hasLeft, departurePoint } from '../services/stayTimes';
 import { familyGroups, groupOf } from '../utils/familyGroups';
 import { entryMark } from '../utils/entryOrigin';
 
@@ -514,7 +514,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         arrivalDate: members[0]?.arrivalDate || todayStr,
         arrivalTime: members[0]?.arrivalTime || '',
         departureDate: members[0]?.departureDate || todayStr,
-        departureTime: takeoffTime(members[0]),
+        departureTime: departurePoint(members[0]),
         commonBuilding: members[0]?.building || 'Saifee',
         commonRoom: members[0]?.roomNumber || '',
         hasRoomChange,
@@ -845,7 +845,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div className="mt-0.5 text-[13px] text-stone-500 tabular-nums">
                     {formatStay((res.arrivalDate || '').slice(0, 10), res.arrivalTime || SUBVENUE_ARRIVAL_TIME)}
                     {' → '}
-                    {formatStay((res.departureDate || '').slice(0, 10), takeoffTime(res))}
+                    {formatStay((res.departureDate || '').slice(0, 10), departurePoint(res))}
                   </div>
 
                   <div className="mt-2.5 grid grid-cols-2 gap-2">
@@ -1687,7 +1687,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     <span className="text-[13px] text-stone-500 tabular-nums">{m.itsId || 'No ITS'}</span>
                                   </div>
                                   <div className="mt-0.5 text-xs text-stone-500 tabular-nums">
-                                    Age {m.age} · {m.gender} · {formatStay(m.arrivalDate, m.arrivalTime)} → {formatStay(m.departureDate, takeoffTime(m))}
+                                    Age {m.age} · {m.gender} · {formatStay(m.arrivalDate, m.arrivalTime)} → {formatStay(m.departureDate, departurePoint(m))}
                                   </div>
                                   {m.isSpecialGuest && m.specialRemarks && (
                                     <button
@@ -1942,7 +1942,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </div>
                   <div className="mt-0.5 flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3 text-[13px] text-stone-500">
                     <span className="flex min-w-0 max-w-full items-baseline">
-                      <span className="w-[4.5rem] shrink-0 font-medium text-stone-800 tabular-nums">{formatTime(takeoffTime(res))}</span>
+                      <span className="mr-2 shrink-0 font-medium text-stone-800 tabular-nums">{departurePoint(res)}</span>
                       <span className="truncate tabular-nums" title={`Tour ${res.tourRefNo || res.tourId || '—'}${res.officeName ? ` · ${res.officeName}` : ''}`}>
                         {res.family ? `${res.family} · ` : ''}Tour {shortTour(res.tourRefNo || res.tourId) || '—'}
                         {res.officeName ? ` · ${res.officeName}` : ''}
@@ -2089,7 +2089,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     )}
                                   </dt>
                                   <dd className="font-semibold text-stone-950 tabular-nums">
-                                    {formatStay(booking.departureDate, takeoffTime(booking))}
+                                    {formatStay(booking.departureDate, departurePoint(booking))}
                                     <span className="font-normal">
                                       <TravelDetails legs={booking.departureTravel} date={booking.departureDate} direction="departure" flush />
                                     </span>

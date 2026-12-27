@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { Reservation, DEFAULT_ZAEREEN_CATEGORIES } from '../types';
-import { takeoffTime } from './stayTimes';
+import { departurePoint } from './stayTimes';
 import { 
   extractCleanTime, 
   formatMinutesToTime12, 
@@ -940,7 +940,7 @@ export function roomAllocationWorkbook(reservations: Reservation[], rooms: impor
     'Office Name': r.officeName,
     'Group Lead': r.groupLeadName,
     'Arrival': [r.arrivalDate, r.arrivalTime].filter(Boolean).join(' '),
-    'Departure (flight takeoff)': [r.departureDate, takeoffTime(r)].filter(Boolean).join(' '),
+    'Departure (point & time)': [r.departureDate, departurePoint(r)].filter(Boolean).join(' '),
     'Category': r.category,
     'Special Guest': r.isSpecialGuest ? 'YES' : 'NO',
     'Special Remarks': r.specialRemarks || '',

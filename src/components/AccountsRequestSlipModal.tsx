@@ -20,7 +20,7 @@ import { FaizHusainiLogo } from './FaizHusainiLogo';
 import { btn, btnSm, chip, field, fieldLabel, modalHeader, modalTitle, modalClose } from './ui';
 import { saveOrDownloadPdf } from '../services/pdfExport';
 import { recordSlip } from '../services/api';
-import { takeoffTime } from '../services/stayTimes';
+import { departurePoint } from '../services/stayTimes';
 
 function safeAutoTable(doc: jsPDF, options: any) {
   try {
@@ -425,7 +425,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
         );
 
   const arrVal = formatDateTimeDisplay(refForMeta?.arrivalDate, refForMeta?.arrivalTime);
-  const depVal = formatDateTimeDisplay(refForMeta?.departureDate, takeoffTime(refForMeta));
+  const depVal = formatDateTimeDisplay(refForMeta?.departureDate, departurePoint(refForMeta));
   const nightsVal = calculateNights(refForMeta?.arrivalDate, refForMeta?.departureDate);
   const roomVal =
     slipMode === 'single'
@@ -480,7 +480,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
       const arrD = withArr?.arrivalDate || '';
       const arrT = withArr?.arrivalTime || '';
       const depD = withDep?.departureDate || '';
-      const depT = takeoffTime(withDep);
+      const depT = departurePoint(withDep);
       const existingSlip = members.find((m) => m.refundSlipNo)?.refundSlipNo;
       const safeSuffix = tId.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'TOUR';
       const groupSlipNo = existingSlip || `REF-A2B-${safeSuffix}`;
@@ -593,7 +593,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
         ['Number of nights', `${group.nights} Nights`],
         ['Amount (Keep it blank to be filled by accounts)', amountDisplayForPdf],
         ['Date of arrival', formatDateTimeDisplay(group.arrivalDate, group.arrivalTime)],
-        ['Departure (flight takeoff)', formatDateTimeDisplay(group.departureDate, group.departureTime)],
+        ['Departure (point & time)', formatDateTimeDisplay(group.departureDate, group.departureTime)],
         ['Room given in', group.roomSummary],
       ];
 
@@ -879,7 +879,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
       ['Number of nights', `${nightsVal} Nights`],
       ['Amount (Keep it blank to be filled by accounts)', amountDisplayForPdf],
       ['Date of arrival', arrVal],
-      ['Departure (flight takeoff)', depVal],
+      ['Departure (point & time)', depVal],
       ['Room given in', roomVal],
     ];
 
