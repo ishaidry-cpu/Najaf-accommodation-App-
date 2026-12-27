@@ -443,7 +443,7 @@ export const AllocationPlannerView: React.FC<Props> = ({ reservations, rooms, us
             <ul className="space-y-3 text-sm leading-relaxed text-stone-700 max-w-[68ch]">
               <Learned>Families of one gender share a room to fill its beds, gents with gents and ladies with ladies, same surname first. Gents and ladies of different families never share unless you pick a room marked "Share with" in the room list.</Learned>
               <Learned>Families stay together in one room ({patterns.familiesTogetherPct}% of families). Bigger families are split by gender, with children staying with the women.</Learned>
-              <Learned>Starred zaereen always stay in {STARRED_BUILDING} and are placed first. Their remarks decide the exact room, so check them.</Learned>
+              <Learned>Starred zaereen, Idara members included, always stay in {STARRED_BUILDING} and are placed first. Their remarks decide the exact room, so check them.</Learned>
               <Learned>Each tour stays in one building ({patterns.toursOneBuildingPct}% of tours) and close together on the same floors.</Learned>
               <Learned>Buffer beds are used when that keeps a family together ({patterns.bufferUsePct}% of rooms). Infants under 3 don't take a bed.</Learned>
               <Learned>Everyone in these hotels is Category A. Zaereen already shifted A→B are in external hotels and are left out. Anyone who doesn't fit is the one to shift A→B.</Learned>

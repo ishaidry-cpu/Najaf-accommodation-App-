@@ -12,7 +12,7 @@
  *    split, into the parts that leave the fewest empty beds;
  *  - the room is sized to the family so as few beds as possible stay empty: an exact fit first, then a
  *    buffer bed, and an empty bed last; habits only decide between rooms that fit equally well;
- *  - starred zaereen (personal requests) always stay in Burhani and are placed first; their remarks decide the room;
+ *  - starred zaereen (personal requests and Idara members) always stay in Burhani and are placed first; their remarks decide the room;
  *  - a tour is kept in one building and close together on the same floors;
  *  - each office's usual buildings and room types (as allocated before) are preferred;
  *  - infants under 3 do not take a bed;
@@ -27,6 +27,7 @@ import type { Reservation, Room } from '../types';
 import { checkTurnoverTimingConflict, getReservationEffectivePax, isInfant } from '../utils/turnoverTiming';
 import { roomLeaveTime } from './stayTimes';
 import { type FamilyGroup, familyGroups, groupOf } from '../utils/familyGroups';
+import { isStarred, starRemarks } from '../utils/idara';
 import {
   AMATULLAH_VENUES, APPROVAL_ROOMS, DEFAULT_PLANNER_RULES, GENDER_OVERFLOW, type PlannerRules, genderLetter, genderRoomOf, genderRooms,
   instructionApprovesRoom, instructionBlocksRoom, isAmatullah, isApprovalRoom, isKunHr, isKunHrRoom, kunHrPreferredRooms, KUN_HR_BUILDING,
@@ -309,7 +310,7 @@ export function learnPatterns(reservations: Reservation[], rooms: Room[]): Learn
     .filter((x) => x.samples >= 5)
     .sort((a, b) => b.samples - a.samples);
 
-  const starred = allocated.filter((r) => r.isSpecialGuest);
+  const starred = allocated.filter(isStarred);
   const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
   return {
     allocatedStays: allocated.length,
@@ -345,7 +346,7 @@ export function needsRoom(r: Reservation, options: PlannerOptions, today: string
 function member(r: Reservation): PlanMember {
   return {
     id: r.id, name: r.applicantName, itsId: String(r.itsId ?? ''), gender: r.gender, age: String(r.age ?? ''),
-    infant: isInfant(r), starred: Boolean(r.isSpecialGuest), remarks: r.specialRemarks || undefined,
+    infant: isInfant(r), starred: isStarred(r), remarks: starRemarks(r) || undefined,
     ...(r.hofId ? { hofId: String(r.hofId) } : {}),
   };
 }
@@ -420,7 +421,7 @@ export function collectUnits(reservations: Reservation[], options: PlannerOption
       tourRefNo: first.tourRefNo, officeName: first.officeName || '', groupLeadName: first.groupLeadName || '',
       ...familyFields(fam(first)),
       arrivalDate: stayStart(first), departureDate: stayEnd(first), arrivalTime: stayTime(first, 'arrival'), departureTime: stayTime(first, 'departure'),
-      members: list.map(member), pax: 0, starred: list.some((r) => r.isSpecialGuest),
+      members: list.map(member), pax: 0, starred: list.some(isStarred),
       followRoom: { building: room.building, roomNumber: room.roomNumber },
       tourPax: sizes.get(lower(first.tourRefNo)),
     });
@@ -445,7 +446,7 @@ export function collectUnits(reservations: Reservation[], options: PlannerOption
       }).sort((a, b) => (ageNum(b.age) || 0) - (ageNum(a.age) || 0)),
       pax: list.reduce((s, r) => s + getReservationEffectivePax(r), 0),
       presetBuilding: preset,
-      starred: list.some((r) => r.isSpecialGuest),
+      starred: list.some(isStarred),
       tourPax: sizes.get(lower(first.tourRefNo)),
     });
   }
@@ -569,7 +570,7 @@ class Occupancy {
         arrivalTime: stayTime(r, 'arrival'), departureTime: stayTime(r, 'departure'),
         pax: getReservationEffectivePax(r), tour: lower(r.tourRefNo), family: groupOf(groups, r).key,
         label: groupOf(groups, r).label || r.applicantName,
-        gender: isInfant(r) ? '' : genderLetter(r.gender), office: r.officeName || '', starred: !!r.isSpecialGuest,
+        gender: isInfant(r) ? '' : genderLetter(r.gender), office: r.officeName || '', starred: isStarred(r),
         people: isInfant(r) ? [] : [{ gender: genderLetter(r.gender), surname: lower(surnameOf(r.applicantName)), hof: lower(r.hofId) }],
       });
     }

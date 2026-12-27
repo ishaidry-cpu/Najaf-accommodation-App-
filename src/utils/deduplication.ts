@@ -145,6 +145,7 @@ export function deduplicateForAppend(
       // Preserve existing room allotment, star badge, and B-to-A shift status while updating arrival/departure details
       updatedExisting[existingIndex] = {
         ...existingMatch,
+        idara: incoming.idara || existingMatch.idara,
         isSpecialGuest: incoming.isSpecialGuest !== undefined ? incoming.isSpecialGuest : existingMatch.isSpecialGuest,
         specialRemarks: incoming.specialRemarks || existingMatch.specialRemarks,
         arrivalDate: incoming.arrivalDate || existingMatch.arrivalDate,
@@ -209,6 +210,7 @@ export function deduplicateReservationList(reservations: Reservation[]): Reserva
       const existing = result[existingIndex];
       result[existingIndex] = {
         ...existing,
+        idara: existing.idara || r.idara,
         isSpecialGuest: existing.isSpecialGuest || r.isSpecialGuest,
         specialRemarks: existing.specialRemarks || r.specialRemarks,
         roomNumber: existing.roomNumber || r.roomNumber,

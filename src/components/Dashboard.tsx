@@ -60,6 +60,7 @@ import {
 import { SUBVENUE_ARRIVAL_TIME, departureMoment, hasLeft, departurePoint } from '../services/stayTimes';
 import { familyGroups, groupOf } from '../utils/familyGroups';
 import { entryMark } from '../utils/entryOrigin';
+import { isStarred, starRemarks } from '../utils/idara';
 
 /* ------------------------------------------------------------------ */
 /* Display helpers. They only change how a value reads on screen.      */
@@ -822,7 +823,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-sm font-semibold text-stone-950">
-                        {res.isSpecialGuest && <Star aria-label="Starred" className="w-3.5 h-3.5 text-gold-500 fill-gold-400 shrink-0" />}
+                        {isStarred(res) && <Star aria-label="Starred" className="w-3.5 h-3.5 text-gold-500 fill-gold-400 shrink-0" />}
                         <span className="truncate">{res.applicantName}</span>
                       </div>
                       <div className="mt-0.5 text-[13px] text-stone-600 tabular-nums">
@@ -1253,7 +1254,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             const tourSum = tourSummaries.find((t) => t.tourId === currentTourId);
             const tourChanges = tourSum?.roomChanges || [];
             const tourMembers = reservations.filter((r) => r.tourRefNo === currentTourId);
-            const tourStarredCount = tourMembers.filter((r) => r.isSpecialGuest).length;
+            const tourStarredCount = tourMembers.filter(isStarred).length;
             const hasSpecial = tourStarredCount > 0;
             const firstMember = tourMembers[0];
             return (
@@ -1369,7 +1370,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               );
 
               const isExpanded = !!expandedFamilies[famItem.key];
-              const famStarredCount = famItem.members.filter((m) => m.isSpecialGuest).length;
+              const famStarredCount = famItem.members.filter(isStarred).length;
               const famHasSpecial = famStarredCount > 0;
               const firstMember = famItem.members[0];
 
@@ -1425,11 +1426,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
                       <p className="mt-1.5 text-[13px] leading-relaxed text-stone-800">
                         {famItem.members.map((m, mIdx) => (
-                          <span key={m.id} className={`inline-block mr-1.5 ${entryMark(m).tint && `${entryMark(m).tint} rounded px-1`}`} title={m.isSpecialGuest ? m.specialRemarks || 'Special guest' : entryMark(m).title}>
-                            {m.isSpecialGuest && (
+                          <span key={m.id} className={`inline-block mr-1.5 ${entryMark(m).tint && `${entryMark(m).tint} rounded px-1`}`} title={isStarred(m) ? starRemarks(m) || 'Special guest' : entryMark(m).title}>
+                            {isStarred(m) && (
                               <Star aria-label="Starred" className="inline-block w-3.5 h-3.5 mr-1 -mt-0.5 text-gold-500 fill-gold-400" />
                             )}
-                            <span className={m.isSpecialGuest ? 'font-semibold' : ''}>{m.applicantName}</span>
+                            <span className={isStarred(m) ? 'font-semibold' : ''}>{m.applicantName}</span>
                             {m.age !== undefined && m.age !== null && String(m.age) !== '' && (
                               <span className="text-stone-500 tabular-nums">, {m.age}</span>
                             )}
@@ -1447,7 +1448,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           </div>
                           <ul className="mt-1 space-y-0.5">
                             {famItem.members
-                              .filter((m) => m.isSpecialGuest)
+                              .filter(isStarred)
                               .map((m) => (
                                 <li key={m.id}>
                                   <button
@@ -1463,7 +1464,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     <span className="font-semibold tabular-nums">
                                       {m.applicantName} ({m.itsId || 'No ITS'}):
                                     </span>{' '}
-                                    {m.specialRemarks || 'Special VIP requirements noted'}
+                                    {starRemarks(m) || 'Special VIP requirements noted'}
                                   </button>
                                 </li>
                               ))}
@@ -1677,19 +1678,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                   }}
                                   className="-ml-2 -mt-1.5 w-8 h-8 max-lg:w-10 max-lg:h-10 shrink-0 rounded-lg flex items-center justify-center text-stone-500 enabled:hover:text-stone-900 enabled:hover:bg-stone-200/70 enabled:cursor-pointer"
                                   title={`Mark or edit special requirements for ${m.applicantName} (guest, family or Tour ID)`}
-                                  aria-label={m.isSpecialGuest ? `${m.applicantName} is starred. Edit special requirements` : `Star ${m.applicantName}`}
+                                  aria-label={isStarred(m) ? `${m.applicantName} is starred. Edit special requirements` : `Star ${m.applicantName}`}
                                 >
-                                  <Star className={`w-4 h-4 ${m.isSpecialGuest ? 'text-gold-500 fill-gold-400' : ''}`} />
+                                  <Star className={`w-4 h-4 ${isStarred(m) ? 'text-gold-500 fill-gold-400' : ''}`} />
                                 </button>
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-baseline gap-x-2">
-                                    <span className={`text-[13px] text-stone-900 ${m.isSpecialGuest ? 'font-semibold' : 'font-medium'}`}>{m.applicantName}</span>
+                                    <span className={`text-[13px] text-stone-900 ${isStarred(m) ? 'font-semibold' : 'font-medium'}`}>{m.applicantName}</span>
                                     <span className="text-[13px] text-stone-500 tabular-nums">{m.itsId || 'No ITS'}</span>
                                   </div>
                                   <div className="mt-0.5 text-xs text-stone-500 tabular-nums">
                                     Age {m.age} · {m.gender} · {formatStay(m.arrivalDate, m.arrivalTime)} → {formatStay(m.departureDate, departurePoint(m))}
                                   </div>
-                                  {m.isSpecialGuest && m.specialRemarks && (
+                                  {starRemarks(m) && (
                                     <button
                                       type="button"
                                       disabled={readOnly}
@@ -1700,7 +1701,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                       className="mt-0.5 text-left text-xs font-medium text-amber-800 enabled:hover:underline enabled:cursor-pointer max-lg:py-2"
                                       title="Edit this special lodging requirement"
                                     >
-                                      Requirement: {m.specialRemarks}
+                                      Requirement: {starRemarks(m)}
                                     </button>
                                   )}
                                 </div>

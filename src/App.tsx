@@ -1029,6 +1029,7 @@ export default function App() {
           roomId: existingRoom ? (match.roomId || imp.roomId) : imp.roomId,
           isRoomChanged: match.isRoomChanged || imp.isRoomChanged,
           roomChangeHistory: match.roomChangeHistory || imp.roomChangeHistory,
+          idara: imp.idara || match.idara,
           isSpecialGuest: match.isSpecialGuest !== undefined ? match.isSpecialGuest : imp.isSpecialGuest,
           specialRemarks: match.specialRemarks || imp.specialRemarks,
           shiftToCategoryA: match.shiftToCategoryA || imp.shiftToCategoryA,

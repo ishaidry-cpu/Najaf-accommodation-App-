@@ -21,6 +21,7 @@
  */
 import type { Reservation, Room, RoomAllotmentCheck } from '../types';
 import { familyGroups, groupOf } from '../utils/familyGroups';
+import { isStarred } from '../utils/idara';
 
 const lower = (v: unknown) => String(v ?? '').trim().toLowerCase();
 const norm = (v: unknown) => lower(v).replace(/\s+/g, ' ');
@@ -421,7 +422,7 @@ export function checkManualRoomRules(room: Room | undefined, members: Reservatio
     const wrong = [...members, ...sharing].filter(takesBed).filter((p) => genderLetter(p.gender) !== g);
     if (wrong.length) out.push(warn('gender-separation', `${label} is kept for ${word} only; gents and ladies never share it. ${names(wrong)} ${wrong.length === 1 ? 'is' : 'are'} not ${word}.`));
     const beds = members.filter(takesBed).length;
-    if (beds > 2 || members.some((m) => m.isSpecialGuest || isKunHr(m.officeName) || isAmatullah(m.officeName))) {
+    if (beds > 2 || members.some((m) => isStarred(m) || isKunHr(m.officeName) || isAmatullah(m.officeName))) {
       out.push(warn('gender-separation', `${label} is one of the Saifee rooms kept for single ${word} (one or two zaereen travelling without family). ${who} ${members.length === 1 ? 'is' : 'are'} not in that group.`));
     }
   } else if (sharing.length) {
@@ -494,9 +495,9 @@ export function checkManualRoomRules(room: Room | undefined, members: Reservatio
     const free = rooms.find((r) => isKunHrRoom(r) && r.status !== 'blocked' && freeBedsFor(r, kun, others) >= (kun.filter(takesBed).length || 1));
     if (free) out.push(warn('venue-priority', `KUN HR stays in its reserved Badri rooms (${KUN_HR_ROOMS.join(', ')}), and ${free.building} ${free.roomNumber} still has space on these dates.`));
   }
-  const starred = members.filter((m) => m.isSpecialGuest);
+  const starred = members.filter(isStarred);
   if (starred.length && !sameBuilding(room.building, 'Burhani')) {
-    out.push(warn('venue-priority', `Starred zaereen (personal requests) always stay in Burhani. ${names(starred)} ${starred.length === 1 ? 'is' : 'are'} starred.`));
+    out.push(warn('venue-priority', `Starred zaereen (personal requests and Idara members) always stay in Burhani. ${names(starred)} ${starred.length === 1 ? 'is' : 'are'} starred.`));
   }
 
   const seen = new Set<string>();

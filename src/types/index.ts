@@ -115,7 +115,7 @@ export interface Reservation {
   category: string;         // Pilgrim Category: 'Mumineen', 'Muntasbeen', 'Qasreali', 'Baitezainy'
   gender: 'Male' | 'Female' | string; // Gender
   family: string;           // Family (e.g. 'F-1')
-  idara: string;            // Idara
+  idara?: string;           // Idara: stars the zair and asks for Burhani (see utils/idara)
   hofId?: string;           // HOF_ID (e.g. '20304504')
   groupAdmin?: string;      // GroupAdmin
   groupId?: string;         // GROUP_ID (e.g. '1766839506')

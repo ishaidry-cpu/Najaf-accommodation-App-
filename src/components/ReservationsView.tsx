@@ -71,6 +71,7 @@ import { hasDeparturePassed48Hours, getDepartureElapsedHours } from '../utils/tu
 import { ZairPhoto, photoUrl, type PhotoIndex } from './ZairPhoto';
 import { oneRowPerIts } from '../utils/deduplication';
 import { entryMark, entryOrigin, type EntryOrigin } from '../utils/entryOrigin';
+import { isStarred, starRemarks } from '../utils/idara';
 import { legendBtn } from './BuildingBoard';
 import { HiddenStaysModal } from './HiddenStaysModal';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, TIME_OPTIONS, normalizeTime, departurePoint, timeOptionsWith } from '../services/stayTimes';
@@ -493,6 +494,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
           (res.family && res.family.toLowerCase().includes(query)) ||
           (res.tourRefNo && res.tourRefNo.toLowerCase().includes(query)) ||
           (res.officeName && res.officeName.toLowerCase().includes(query)) ||
+          (res.idara && res.idara.toLowerCase().includes(query)) ||
           (res.groupLeadName && res.groupLeadName.toLowerCase().includes(query)) ||
           (res.roomNumber && res.roomNumber.toLowerCase().includes(query));
         if (!matchSearch) return false;
@@ -566,6 +568,10 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
         case 'officeName':
           valA = (a.officeName || '').toLowerCase();
           valB = (b.officeName || '').toLowerCase();
+          break;
+        case 'idara':
+          valA = (a.idara || '').toLowerCase();
+          valB = (b.idara || '').toLowerCase();
           break;
         case 'groupLeadName':
           valA = (a.groupLeadName || '').toLowerCase();
@@ -1145,8 +1151,8 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
   // Column widths in px. "Fit to screen" squeezes the text columns; "Wide" gives every column room.
   const pageHasPhoto = pageRows.some((r) => Boolean(photoUrl(photos, r.itsId)));
   const columnWidths = fitColumnsToScreen
-    ? [56, pageHasPhoto ? 108 : 60, 118, 184, 60, 78, 96, 96, 98, 224, 80, 92, 200, 200, 100, 80, 72]
-    : [64, pageHasPhoto ? 108 : 60, 112, 250, 64, 84, 200, 190, 124, 232, 84, 190, 204, 204, 150, 96, 80];
+    ? [56, pageHasPhoto ? 108 : 60, 118, 184, 60, 78, 96, 110, 170, 96, 98, 224, 80, 92, 200, 200, 100, 80, 72]
+    : [64, pageHasPhoto ? 108 : 60, 112, 250, 64, 84, 200, 180, 260, 190, 124, 232, 84, 190, 204, 204, 150, 96, 80];
   const tableMinWidth = columnWidths.reduce((sum, w) => sum + w, 0);
   const nameColumnLeft = columnWidths[0] + columnWidths[1] + columnWidths[2];
 
@@ -1769,12 +1775,12 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                         type="button"
                         onClick={() => handleOpenSpecialGuestModal(res)}
                         className={`-mr-2.5 -mt-2.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg cursor-pointer ${
-                          res.isSpecialGuest ? 'text-gold-500' : 'text-stone-400'
+                          isStarred(res) ? 'text-gold-500' : 'text-stone-400'
                         }`}
-                        title={res.isSpecialGuest ? `Special guest: ${res.specialRemarks || 'Edit remarks'}` : 'Mark as star guest'}
-                        aria-label={res.isSpecialGuest ? 'Edit star guest remarks' : 'Mark as star guest'}
+                        title={isStarred(res) ? `Special guest: ${starRemarks(res) || 'Edit remarks'}` : 'Mark as star guest'}
+                        aria-label={isStarred(res) ? 'Edit star guest remarks' : 'Mark as star guest'}
                       >
-                        <Star className={`w-5 h-5 ${res.isSpecialGuest ? 'fill-gold-400' : ''}`} />
+                        <Star className={`w-5 h-5 ${isStarred(res) ? 'fill-gold-400' : ''}`} />
                       </button>
                     </div>
 
@@ -1804,6 +1810,12 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                           <dt className="w-[70px] shrink-0 text-stone-500">Office</dt>
                           <dd className="min-w-0 text-stone-800">{res.officeName || '—'}</dd>
                         </div>
+                        {(starRemarks(res) || res.remarks) && (
+                          <div className="flex gap-2">
+                            <dt className="w-[70px] shrink-0 text-stone-500">Remarks</dt>
+                            <dd className="min-w-0 break-words text-stone-800">{starRemarks(res) || res.remarks}</dd>
+                          </div>
+                        )}
                         <div className="flex gap-2">
                           <dt className="w-[70px] shrink-0 text-stone-500">Arrival</dt>
                           <dd className="min-w-0 text-stone-800">
@@ -1992,6 +2004,8 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                   {renderSortTh('age', 'Age')}
                   {renderSortTh('family', 'Family')}
                   {renderSortTh('officeName', 'Office')}
+                  {renderSortTh('idara', 'Idara')}
+                  <th scope="col" className={`${thCell} z-10 h-10 px-3 text-left`}>Remarks</th>
                   {renderSortTh('tourRefNo', 'Tour ID')}
                   {renderSortTh('building', 'Building')}
                   {renderSortTh('roomNumber', 'Room')}
@@ -2142,7 +2156,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                               value={res.applicantName}
                               onChange={(e) => handleFieldChange(res.id, 'applicantName', e.target.value)}
                               aria-label="Name"
-                              title={res.specialRemarks ? `${res.applicantName} (star guest: ${res.specialRemarks})` : res.applicantName}
+                              title={starRemarks(res) ? `${res.applicantName} (star guest: ${starRemarks(res)})` : res.applicantName}
                               className={`${cellBox} w-full px-1.5 text-sm font-semibold text-stone-950`}
                             />
                             <OtherStays others={otherStays.get(res.id)} />
@@ -2151,12 +2165,12 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                                 A
                               </span>
                             )}
-                            {res.isSpecialGuest ? (
+                            {isStarred(res) ? (
                               <button
                                 type="button"
                                 onClick={() => handleOpenSpecialGuestModal(res)}
                                 className="inline-flex h-7 w-6 shrink-0 items-center justify-center rounded-md text-gold-500 hover:bg-gold-50 cursor-pointer"
-                                title={`Star guest: ${res.specialRemarks || 'Click to edit special requirements'}`}
+                                title={`Star guest: ${starRemarks(res) || 'Click to edit special requirements'}`}
                                 aria-label="Edit star guest remarks"
                               >
                                 <Star className="w-4 h-4 fill-gold-400" />
@@ -2207,6 +2221,23 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                             title={res.officeName}
                             className={`${cellInput} text-stone-700`}
                           />
+                        </td>
+
+                        {/* Idara: filling it stars the zair and writes the remark beside it */}
+                        <td className={tdCell}>
+                          <input
+                            type="text"
+                            value={res.idara || ''}
+                            onChange={(e) => handleFieldChange(res.id, 'idara', e.target.value)}
+                            aria-label="Idara"
+                            title={res.idara}
+                            className={`${cellInput} text-stone-800`}
+                          />
+                        </td>
+
+                        {/* Remarks: the Idara remark, then the star guest or booking remarks */}
+                        <td className={`${tdCell} text-[13px] leading-snug text-stone-700 break-words`}>
+                          <div className="px-1.5 py-1.5">{starRemarks(res) || res.remarks}</div>
                         </td>
 
                         {/* 6. Tour ID: the short form reads at a glance, the full ID shows while editing */}
@@ -2472,7 +2503,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                   })
                 ) : (
                   <tr>
-                    <td colSpan={17}>
+                    <td colSpan={19}>
                       <div className="sticky left-0" style={{ width: 'min(100%, 60rem)' }}>{emptyState}</div>
                     </td>
                   </tr>

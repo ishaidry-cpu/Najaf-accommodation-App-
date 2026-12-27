@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { Reservation, DEFAULT_ZAEREEN_CATEGORIES } from '../types';
 import { departurePoint } from './stayTimes';
+import { isStarred, starRemarks } from '../utils/idara';
 import { 
   extractCleanTime, 
   formatMinutesToTime12, 
@@ -323,13 +324,8 @@ export async function parseZaereenExcelFile(file: File): Promise<ParsedZaerRow[]
   let genderIdx = findCol(['gender', 'sex']);
   let famIdx = findCol(['family', 'family no', 'family number', 'family id', 'fam']);
   let hofIdx = findCol(['hof_id', 'hof id', 'hof']);
-  // User instruction: "Idara is in coumn I in the excel file. no other coulmn fix that."
-  // Column I is index 8 (0-indexed). Strictly Column I; do NOT search for 'trust' or 'organization' which matches Office Name.
-  let idaraIdx = 8;
-  const headerExactIdaraIdx = headers.findIndex((h) => h.trim().toLowerCase() === 'idara');
-  if (headerExactIdaraIdx !== -1) {
-    idaraIdx = headerExactIdaraIdx;
-  }
+  // Only a column headed exactly "Idara": it stars the zair, so another column must never be read as one.
+  const idaraIdx = headers.findIndex((h) => h.trim().toLowerCase() === 'idara');
   let groupAdminIdx = findCol(['groupadmin', 'group admin']);
   let groupIdIdx = findCol(['group_id', 'group id']);
   let tourIdx = findCol(['tour reference no.', 'tour reference no', 'tour ref no', 'tour ref', 'tour reference', 'tour id']);
@@ -354,7 +350,6 @@ export async function parseZaereenExcelFile(file: File): Promise<ParsedZaerRow[]
     catIdx = 5;
     genderIdx = 6;
     famIdx = 7;
-    idaraIdx = 8;
     hofIdx = 9;
     groupAdminIdx = 10;
     groupIdIdx = 11;
@@ -395,7 +390,7 @@ export async function parseZaereenExcelFile(file: File): Promise<ParsedZaerRow[]
     const gender = rawGender.toLowerCase().startsWith('f') ? 'Female' : 'Male';
     
     const family = famIdx >= 0 && row[famIdx] ? String(row[famIdx]).trim() : `F-${parsedList.length + 1}`;
-    const idara = ''; // Zero idara marking anywhere as requested
+    const idara = idaraIdx >= 0 ? String(row[idaraIdx] ?? '').trim() : '';
     const hofId = hofIdx >= 0 && row[hofIdx] ? String(row[hofIdx]).trim() : '';
     const groupAdmin = groupAdminIdx >= 0 && row[groupAdminIdx] ? String(row[groupAdminIdx]).trim() : '';
     const groupId = groupIdIdx >= 0 && row[groupIdIdx] ? String(row[groupIdIdx]).trim() : '';
@@ -531,7 +526,7 @@ export async function parseZaereenExcelFile(file: File): Promise<ParsedZaerRow[]
       category,
       gender,
       family,
-      idara: idara, // Strictly from column I, no fallback to office name or default
+      idara,
       hofId,
       groupAdmin,
       groupId,
@@ -942,8 +937,9 @@ export function roomAllocationWorkbook(reservations: Reservation[], rooms: impor
     'Arrival': [r.arrivalDate, r.arrivalTime].filter(Boolean).join(' '),
     'Departure (point & time)': [r.departureDate, departurePoint(r)].filter(Boolean).join(' '),
     'Category': r.category,
-    'Special Guest': r.isSpecialGuest ? 'YES' : 'NO',
-    'Special Remarks': r.specialRemarks || '',
+    'Idara': r.idara || '',
+    'Special Guest': isStarred(r) ? 'YES' : 'NO',
+    'Special Remarks': starRemarks(r),
     'Main Portal': r.isUploadedToPortal ? 'Uploaded' : 'Pending',
     'Request Slip No.': r.requestSlipNo || '',
     'Pax Count': r.paxCount ?? r.pax ?? 1,

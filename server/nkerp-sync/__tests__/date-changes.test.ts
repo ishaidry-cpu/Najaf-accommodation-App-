@@ -44,6 +44,17 @@ test('a stay NKERP moves to dates that do not overlap updates the saved stay ins
     [saved.id, '2026-11-28', '2026-12-02', '08:00 AM', '305']);
 }));
 
+test('the Idara follows NKERP when changed or cleared, stays when NKERP leaves it out, and an edit here wins', () => withStore(localStore, () => {
+  reset();
+  const pull = (idara?: string) => {
+    reconcileNkerp([{ ...nkerp('1', '2026-11-22T11:00:00', '2026-11-24T19:00:00'), idara }], now);
+    return guests()[0].idara;
+  };
+  assert.deepEqual([pull('Attalimiyah'), pull('Muntasebeen'), pull(undefined), pull('')], ['Attalimiyah', 'Muntasebeen', 'Muntasebeen', '']);
+  write('reservations', [{ ...guests()[0], idara: 'Typed here', localFields: ['idara'] }]);
+  assert.deepEqual([pull('Attalimiyah'), pull('')], ['Typed here', 'Typed here']);
+}));
+
 const flagged = () => (guests() as StoredReservation[]).filter(r => r.nkerpDeletedAt).map(r => r.itsId+' '+r.arrivalDate);
 
 test('a stay deleted in NKERP is kept and marked, and the mark goes once NKERP lists it again', () => withStore(localStore, () => {

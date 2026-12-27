@@ -10,6 +10,7 @@ import {
   learnPatterns, planEmptyBeds, roomOptionsFor, stayTime,
 } from '../allocationPlanner';
 import { familyGroups } from '../../utils/familyGroups';
+import { isStarred, starRemarks } from '../../utils/idara';
 
 const TODAY = '2026-11-21';
 const T1 = 'NKERP/TOUR/2026/1001';
@@ -75,6 +76,18 @@ describe('AI allocation planner', () => {
     assert.match(plan.assignments[plan.units.find((u) => u.starred)!.key]!.reasons.join(' '), /VIP Mumineen/);
     const full = planAllocation({ reservations: [star], rooms: [room('Saifee', '101', 1)], options: opts(), today: TODAY });
     assert.match(Object.values(full.unplaced)[0], /No free Burhani room/);
+  });
+
+  it('stars Idara members by themselves, remarks on it and puts them in Burhani, until the Idara is cleared', () => {
+    const zair = guest({ family: 'F-9', idara: ' Attalimiyah ', isSpecialGuest: false, specialRemarks: 'Ground floor' });
+    const plain = guest({ family: 'F-1', tourRefNo: T2 });
+    const rooms = [room('Burhani', '201', 1), room('Saifee', '101', 1)];
+    const plan = planAllocation({ reservations: [plain, zair], rooms, options: opts(), today: TODAY });
+    assert.equal(roomOf(plan, zair.id), 'Burhani 201');
+    const [m] = plan.units.find((u) => u.starred)!.members;
+    assert.deepEqual([m.starred, m.remarks], [true, 'Belongs to Attalimiyah – Allocate in Burhani. Ground floor']);
+    assert.equal(isStarred({ ...zair, idara: ' ' }), false);
+    assert.equal(starRemarks({ ...zair, idara: '', specialRemarks: undefined }), '');
   });
 
   it('never puts gents and ladies of two tours together or overbooks a room already in use', () => {

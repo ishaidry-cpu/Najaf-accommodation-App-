@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Check, Plus, Sparkles, Star, User, Users, X } from 'lucide-react';
 import { Reservation } from '../types';
+import { idaraRemark } from '../utils/idara';
 import { btn, btnSm, fieldLabel, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel } from './ui';
 
 interface SpecialGuestModalProps {
@@ -35,7 +36,8 @@ export const SpecialGuestModal: React.FC<SpecialGuestModalProps> = ({
   // Initialize state when targetReservation changes
   useEffect(() => {
     if (targetReservation) {
-      setIsStarred(targetReservation.isSpecialGuest ?? true);
+      // An Idara member is starred already; an admin's own star is still theirs to add.
+      setIsStarred(targetReservation.isSpecialGuest ?? !idaraRemark(targetReservation));
       setRemarks(targetReservation.specialRemarks || '');
       setScope(initialScope);
     }
@@ -182,6 +184,13 @@ export const SpecialGuestModal: React.FC<SpecialGuestModalProps> = ({
               <span>Room <span className="font-medium text-stone-900">{targetReservation.roomNumber ? `${targetReservation.building} ${targetReservation.roomNumber}` : 'not allotted'}</span></span>
             </div>
           </div>
+
+          {idaraRemark(targetReservation) && (
+            <p className="flex gap-2 text-[13px] leading-relaxed text-stone-700">
+              <Star className="w-4 h-4 mt-0.5 shrink-0 text-gold-500 fill-gold-400" />
+              <span><span className="font-medium text-stone-900">{idaraRemark(targetReservation)}</span> Starred automatically from the Idara column, whatever is set below.</span>
+            </p>
+          )}
 
           {/* Scope: guest / family / Tour ID */}
           <div role="radiogroup" aria-labelledby="special-guest-scope">

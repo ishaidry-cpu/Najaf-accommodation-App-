@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Reservation, Room } from '../types';
 import { departurePoint } from './stayTimes';
+import { isStarred, starRemarks } from '../utils/idara';
 import { normalizeDate } from './excelService';
 import { getDistinctBuildings, getRoomBedCount, normalizeBuildingName } from './storage';
 
@@ -168,7 +169,7 @@ export function generateAdministrativePdf(
     const uniqueFamiliesCount = new Set(filteredReservations.map((r) => (r.family || '').trim()).filter(Boolean)).size;
     const allottedCount = filteredReservations.filter((r) => r.roomNumber && r.roomNumber.trim()).length;
     const unallottedCount = filteredReservations.filter((r) => !r.roomNumber || !r.roomNumber.trim()).length;
-    const specialGuestsCount = filteredReservations.filter((r) => r.isSpecialGuest).length;
+    const specialGuestsCount = filteredReservations.filter(isStarred).length;
 
     doc.setFillColor(248, 250, 252);
     doc.roundedRect(40, currentY, pageWidth - 80, 44, 4, 4, 'F');
@@ -252,7 +253,7 @@ export function generateAdministrativePdf(
     const uniqueFamiliesCount = new Set(filteredReservations.map((r) => (r.family || '').trim()).filter(Boolean)).size;
     const allottedCount = filteredReservations.filter((r) => r.roomNumber && r.roomNumber.trim()).length;
     const unallottedCount = filteredReservations.filter((r) => !r.roomNumber || !r.roomNumber.trim()).length;
-    const specialGuestsCount = filteredReservations.filter((r) => r.isSpecialGuest).length;
+    const specialGuestsCount = filteredReservations.filter(isStarred).length;
 
     doc.setFillColor(248, 250, 252);
     doc.roundedRect(40, currentY, pageWidth - 80, 44, 4, 4, 'F');
@@ -522,8 +523,8 @@ export function generateAdministrativePdf(
         const depText = `${(res.departureDate || '').slice(0, 10)}\n${departurePoint(res)}`.trim() || '—';
 
         let specialText = '—';
-        if (res.isSpecialGuest) {
-          specialText = `★ SPECIAL GUEST\n${res.specialRemarks || 'Special Requirement'}`;
+        if (isStarred(res)) {
+          specialText = `★ SPECIAL GUEST\n${starRemarks(res) || 'Special Requirement'}`;
         } else if (res.notes || res.remarks) {
           specialText = res.notes || res.remarks || '—';
         }
@@ -632,7 +633,7 @@ export function generateAdministrativePdf(
           `${res.building || 'Unallotted'}\nRm ${res.roomNumber || '—'}`,
           `${(res.arrivalDate || res.arrivalDateTime || '').slice(0, 10)}${res.arrivalTime ? ` (${res.arrivalTime})` : ''}`,
           `${(res.departureDate || res.departureDateTime || '').slice(0, 10)} (${departurePoint(res)})`,
-          res.isSpecialGuest ? `★ SPECIAL\n${res.specialRemarks || ''}` : `${res.paxCount || res.pax || 1} Pax (${res.category || 'Std'})`,
+          isStarred(res) ? `★ SPECIAL\n${starRemarks(res)}` : `${res.paxCount || res.pax || 1} Pax (${res.category || 'Std'})`,
         ];
       });
 

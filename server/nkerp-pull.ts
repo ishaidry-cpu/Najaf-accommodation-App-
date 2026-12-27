@@ -46,7 +46,7 @@ function mapStay(a: NkRecord, start: unknown, end: unknown, nkRoom?: {building:s
   return {
     id, tourRefNo, tourId: tourRefNo, itsId, applicantName: str(a.ApplicantName),
     age: str(a.Age), gender: str(a.GenderName), category: str(a.Category), family, familyNo: family,
-    jamaat: str(a.Jamaat), rotationId: str(a.RotationId), idara: str(a.Idara), hofId: str(a.HOFID),
+    jamaat: str(a.Jamaat), rotationId: str(a.RotationId), idara: str(a.Idara) || undefined, hofId: str(a.HOFID),
     officeName: str(a.OfficeName), groupLeadName, guestLeaderName: groupLeadName,
     arrivalDate: arrival.date, arrivalTime: arrival.time, rawArrivalStr: str(start),
     departureDate: departure.date, departureTime: departure.time, rawDepartureStr: str(end),
@@ -190,7 +190,7 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
         if (localFields) merged.localFields = localFields;
         for (const field of profileFields) {
           const value = source[field];
-          if (value !== '' && value !== undefined && !localFields?.includes(field)) Object.assign(merged, {[field]:value});
+          if ((value !== '' || field === 'idara') && value !== undefined && !localFields?.includes(field)) Object.assign(merged, {[field]:value});
         }
         const canFollowNkerp = previous.allocationObservedOnly || previous.id.startsWith('nkerp-') ||
           (!previous.roomNumber && !history.has(person));
@@ -234,11 +234,14 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
 export async function collectNkerp(client: Pick<NkerpClient,'pending'|'currentForTours'>, tours: Pick<NkerpEmailClient,'tourList'>, today = todayIn(), now = Date.now()) {
   const [pending, tourRows] = await Promise.all([client.pending(), tours.tourList(addDays(today,-45))]);
   const result = new Map<string,StoredReservation>();
+  // NKERP's other lists leave the Idara out, so a blank one means cleared only here, and only when this answer has any.
+  const carriesIdara = pending.some(a => str(a.Idara));
   for (const a of pending) {
     // The search is scoped to Najaf. NKERP uses zero as an unspecified row sub-venue.
     if (a.SubVenueID != null && ![0,3].includes(Number(a.SubVenueID))) continue;
     for (const s of a.TourIternaryDates || []) {
       const item = mapStay(a, s.ArrivalDate, s.DepartureDate);
+      if (carriesIdara) item.idara = str(a.Idara);
       if (expiry(item) > now) result.set(stayKey(item), item);
     }
   }

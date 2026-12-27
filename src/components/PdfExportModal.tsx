@@ -4,6 +4,7 @@ import { Reservation, Room } from '../types';
 import { generateAdministrativePdf, PdfExportOptions } from '../services/pdfExport';
 import { normalizeDate } from '../services/excelService';
 import { departurePoint } from '../services/stayTimes';
+import { isStarred, starRemarks } from '../utils/idara';
 import { getDistinctBuildings, normalizeBuildingName } from '../services/storage';
 import {
   btn, btnSm, chip, field, fieldLabel, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel,
@@ -119,7 +120,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
       item.totalPax += 1;
       if (r.family) item.familiesSet.add(r.family.trim());
       if (r.officeName) item.officesSet.add(r.officeName.trim());
-      if (r.isSpecialGuest) item.specialCount += 1;
+      if (isStarred(r)) item.specialCount += 1;
       if (r.roomNumber && r.roomNumber.trim()) item.allottedCount += 1;
 
       const arr = (r.arrivalDate || r.arrivalDateTime || r.rawArrivalStr || '').slice(0, 10);
@@ -461,7 +462,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                             <td className="text-right text-stone-500 tabular-nums">{idx + 1}</td>
                             <td className="min-w-[11rem]">
                               <div className="flex items-center gap-1.5 font-semibold text-stone-950">
-                                {res.isSpecialGuest && <Star className="w-3.5 h-3.5 shrink-0 fill-gold-400 text-gold-500" aria-label="Special guest" />}
+                                {isStarred(res) && <Star className="w-3.5 h-3.5 shrink-0 fill-gold-400 text-gold-500" aria-label="Special guest" />}
                                 <span>{res.applicantName || res.groupLeadName || 'Guest'}</span>
                               </div>
                               <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-stone-500 tabular-nums">
@@ -486,8 +487,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                             </td>
                             <td className="text-stone-700 whitespace-nowrap">{res.category || 'Standard'}</td>
                             <td className="min-w-[10rem]">
-                              {res.isSpecialGuest ? (
-                                <span className="text-stone-900">{res.specialRemarks || 'Special guest'}</span>
+                              {isStarred(res) ? (
+                                <span className="text-stone-900">{starRemarks(res) || 'Special guest'}</span>
                               ) : res.remarks || res.notes ? (
                                 <span className="text-stone-600">{res.remarks || res.notes}</span>
                               ) : (
