@@ -10,6 +10,7 @@ import {
   getRoomBookingsForDuration,
   isInfant,
   countEffectivePax,
+  peakPax,
   getDistinctBuildings,
 } from '../services/storage';
 import {
@@ -168,7 +169,7 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
         allotMode === 'single' ? targetReservation.id : undefined
       );
 
-      const currentOccupancy = countEffectivePax(occupants);
+      const currentOccupancy = peakPax(occupants, arrivalDate);
       const remainingSlots = Math.max(0, maxCap - currentOccupancy);
 
       // Check if family members are already in this room
@@ -487,10 +488,10 @@ export const QuickRoomAllotModal: React.FC<QuickRoomAllotModalProps> = ({
                     })
                   }
                   className={`${btnSm.secondary} max-sm:h-10 mt-3`}
-                  title="Switch or swap room with another room"
+                  title="Change or swap room"
                 >
                   <ArrowRightLeft className="w-4 h-4" />
-                  Switch room
+                  Change room
                 </button>
               )}
             </section>

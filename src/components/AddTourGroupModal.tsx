@@ -58,6 +58,10 @@ export interface TourIndividualRow {
   hofId?: string;
   moneyGiven?: MoneyGivenStatus;
   matchedFromHistory?: boolean;
+  /** Set on pasted rows until their family is edited by hand: the family the paste gave, for "From sheet". */
+  pastedFamily?: string;
+  /** Year of birth read from the paste; the age was worked out from it. */
+  birthYear?: number;
 }
 
 interface AddTourGroupModalProps {
@@ -151,7 +155,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
       family: familyVal,
       itsId: '',
       applicantName: '',
-      age: '35',
+      age: '',
       gender: 'Male',
       category: categoryVal,
       building: buildingVal,
@@ -313,7 +317,9 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
           family: fam,
           itsId: entry.itsId,
           applicantName: entry.applicantName,
-          age: entry.age || '35',
+          age: entry.age,
+          birthYear: entry.birthYear,
+          pastedFamily: entry.family,
           gender: entry.gender || 'Male',
           category: entry.category || defaultCategory,
           building: entry.building || defaultBuilding,
@@ -335,9 +341,13 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
       }
 
       const skippedTotal = parsed.duplicatesSkipped + skippedAlreadyInList;
+      const fromBirthYear = newRows.filter((r) => r.birthYear).length;
+      const noAge = newRows.filter((r) => !r.age).length;
       setPasteNotice(
         `Added ${newRows.length} zaereen${
           parsed.autoMatchedCount > 0 ? ` (${parsed.autoMatchedCount} auto-filled from saved records)` : ''
+        }${fromBirthYear > 0 ? ` · ${fromBirthYear} age${fromBirthYear === 1 ? '' : 's'} worked out from the year of birth` : ''}${
+          noAge > 0 ? ` · ${noAge} without an age` : ''
         }${skippedTotal > 0 ? ` · ${skippedTotal} duplicate ITS skipped` : ''}.`
       );
 
@@ -351,6 +361,17 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
     });
 
     return true;
+  };
+
+  // Rows appear as soon as they are pasted, so choosing how families are numbered afterwards still applies to them.
+  const changeFamilyMode = (mode: PasteFamilyMode, sameId = pasteSameFamilyId) => {
+    setPasteFamilyMode(mode);
+    setPasteSameFamilyId(sameId);
+    setRows((prev) => {
+      let next = getNextFamilyStart(prev.filter((r) => r.pastedFamily === undefined));
+      return prev.map((r) => r.pastedFamily === undefined ? r : { ...r,
+        family: mode === 'same' ? sameId.trim() || '101' : (mode === 'pasted' && r.pastedFamily) || String(next++) });
+    });
   };
 
   const handleApplyBulkPaste = () => {
@@ -372,7 +393,9 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
     if (!raw) return;
 
     const multiTokens = raw.match(/\b\d{7,10}\b/g) || [];
-    const looksMulti = raw.includes('\n') || raw.includes('\t') || multiTokens.length > 1;
+    // Also one record with more than its ITS, such as "30318214 1990".
+    const looksMulti = raw.includes('\n') || raw.includes('\t') || multiTokens.length > 1 ||
+      (multiTokens.length === 1 && raw.replace(/['"’‘#\s]/g, '') !== multiTokens[0]);
 
     if (looksMulti) {
       e.preventDefault();
@@ -396,6 +419,8 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
         if (field === 'building') {
           updated.roomNumber = '';
         }
+        if (field === 'family') updated.pastedFamily = undefined;
+        if (field === 'age') updated.birthYear = undefined;
 
         if (field === 'itsId') {
           const cleanIts = cleanClipboardText(value).replace(/^['"’‘#]+|['"’‘]+$/g, '').trim();
@@ -408,7 +433,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
               if (!r.applicantName.trim() && match.applicantName) {
                 updated.applicantName = match.applicantName;
               }
-              if ((!r.age || r.age === '35') && match.age) {
+              if (!r.age && match.age) {
                 updated.age = String(match.age);
               }
               const normGender = normalizeGender(match.gender);
@@ -630,7 +655,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
         id: `res-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 8)}`,
         itsId: its || `ITS-${Math.floor(10000000 + Math.random() * 90000000)}`,
         applicantName: name,
-        age: r.age ? parseInt(r.age, 10) || r.age : 35,
+        age: r.age ? parseInt(r.age, 10) || r.age : '',
         jamaat: r.jamaat || '',
         category: r.category || defaultCategory || 'Mumineen',
         gender: r.gender,
@@ -934,14 +959,22 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                 <div id="tg-paste-block" className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-x-6 gap-y-4">
                   <div className="lg:col-span-2">
                     <label htmlFor="tg-paste" className={fieldLabel}>
-                      Paste ITS numbers or spreadsheet rows
+                      Paste ITS numbers, portal records or spreadsheet rows
                     </label>
                     <textarea
                       id="tg-paste"
                       rows={6}
                       value={pasteRawText}
                       onChange={(e) => setPasteRawText(e.target.value)}
-                      placeholder={'30318214\n20491822, 40581920\n30318214\tMulla Shabbir Bhai\t48\tM\t101'}
+                      onPaste={(e) => {
+                        // Into the list at once, ages included. Text with no ITS stays in the box.
+                        const box = e.currentTarget;
+                        const text = pasteRawText.slice(0, box.selectionStart) + e.clipboardData.getData('text') + pasteRawText.slice(box.selectionEnd);
+                        if (!parseBulkTourPaste(text, existingReservations).entries.length) return;
+                        e.preventDefault();
+                        if (applyParsedEntries(text)) setPasteRawText('');
+                      }}
+                      placeholder={'30318214\n20491822 1985\n30318214\tMulla Shabbir Bhai\t1990\tM\t101'}
                       className="block w-full min-h-[132px] rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-sm leading-relaxed text-stone-900 tabular-nums placeholder:text-stone-400 resize-y"
                     />
                     <div className="mt-1.5">
@@ -985,7 +1018,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                           <div className={segWrap} role="group" aria-labelledby="tg-famid-label">
                             <button
                               type="button"
-                              onClick={() => setPasteFamilyMode('separate')}
+                              onClick={() => changeFamilyMode('separate')}
                               aria-pressed={pasteFamilyMode === 'separate'}
                               className={segBtn(pasteFamilyMode === 'separate')}
                             >
@@ -993,7 +1026,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setPasteFamilyMode('same')}
+                              onClick={() => changeFamilyMode('same')}
                               aria-pressed={pasteFamilyMode === 'same'}
                               className={segBtn(pasteFamilyMode === 'same')}
                             >
@@ -1001,7 +1034,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => setPasteFamilyMode('pasted')}
+                              onClick={() => changeFamilyMode('pasted')}
                               aria-pressed={pasteFamilyMode === 'pasted'}
                               className={segBtn(pasteFamilyMode === 'pasted')}
                             >
@@ -1012,7 +1045,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                             <input
                               type="text"
                               value={pasteSameFamilyId}
-                              onChange={(e) => setPasteSameFamilyId(e.target.value)}
+                              onChange={(e) => changeFamilyMode('same', e.target.value)}
                               placeholder="101"
                               aria-label="Family ID for all pasted rows"
                               title="Family ID assigned to all pasted rows"
@@ -1051,8 +1084,8 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                     <div className={`${panel} px-4 py-3`}>
                       <p className="text-[13px] font-semibold text-stone-900">What you can paste</p>
                       <p className="mt-1 text-xs leading-relaxed text-stone-600">
-                        ITS numbers, one per line or separated by spaces or commas. Or rows copied from a spreadsheet,
-                        with columns like these:
+                        ITS numbers, one per line or separated by spaces or commas. Or rows copied from the portal or a
+                        spreadsheet, with columns like these:
                       </p>
                       <div className="mt-2 overflow-x-auto">
                         <table className="w-full text-left text-xs tabular-nums">
@@ -1060,7 +1093,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                             <tr>
                               <th className="pr-3 py-1 font-medium">ITS</th>
                               <th className="pr-3 py-1 font-medium">Name</th>
-                              <th className="pr-3 py-1 font-medium">Age</th>
+                              <th className="pr-3 py-1 font-medium">Year of birth</th>
                               <th className="pr-3 py-1 font-medium">Gender</th>
                               <th className="py-1 font-medium">Family</th>
                             </tr>
@@ -1069,7 +1102,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                             <tr className="border-t border-stone-200">
                               <td className="pr-3 py-1">30318214</td>
                               <td className="pr-3 py-1 whitespace-nowrap">Mulla Shabbir Bhai</td>
-                              <td className="pr-3 py-1">48</td>
+                              <td className="pr-3 py-1">1990</td>
                               <td className="pr-3 py-1">M</td>
                               <td className="py-1">101</td>
                             </tr>
@@ -1077,8 +1110,9 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                         </table>
                       </div>
                       <p className="mt-2 text-xs leading-relaxed text-stone-600">
-                        Keep the header row and Building, Room, Category, Jamaat and HOF columns are read too. Names fill
-                        in from saved records when the ITS is known.
+                        The age is worked out from the year of birth (a date of birth works too) and left blank when the
+                        year is missing or unclear. An Age column is read as it is. Keep the header row and Building, Room,
+                        Category, Jamaat and HOF columns are read too. Names fill in from saved records when the ITS is known.
                       </p>
                     </div>
                   </div>
@@ -1241,6 +1275,7 @@ export const AddTourGroupModal: React.FC<AddTourGroupModalProps> = ({
                               max="120"
                               aria-label={`Age, row ${n}`}
                               value={row.age}
+                              title={row.birthYear ? `Worked out from the year of birth, ${row.birthYear}` : undefined}
                               onChange={(e) => handleUpdateRow(row.id, 'age', e.target.value)}
                               className={`${cell} tabular-nums`}
                             />

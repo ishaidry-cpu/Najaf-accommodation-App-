@@ -21,6 +21,7 @@ import { btn, btnSm, chip, field, fieldLabel, modalHeader, modalTitle, modalClos
 import { saveOrDownloadPdf } from '../services/pdfExport';
 import { recordSlip } from '../services/api';
 import { departurePoint } from '../services/stayTimes';
+import { roomsText, stayRooms } from '../services/roomPeriods';
 
 function safeAutoTable(doc: jsPDF, options: any) {
   try {
@@ -374,6 +375,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
 
   const formatRoomGivenIn = (r: Reservation | null): string => {
     if (!r) return 'Room Pending Allotment';
+    if (stayRooms(r).length > 1) return roomsText(r);
     if (r.roomNumber && r.building) {
       return `Room ${r.roomNumber} (${r.building} Hotel)`;
     }
@@ -388,7 +390,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
 
   const formatRoomsSummary = (list: Reservation[]): string => {
     const roomsSet = new Set<string>();
-    list.forEach((r) => {
+    list.flatMap(stayRooms).forEach((r) => {
       if (r.roomNumber) {
         roomsSet.add(`Room ${r.roomNumber} (${r.building || 'Saifee'})`);
       } else if (r.building) {
@@ -753,7 +755,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
               z.age !== undefined && z.age !== '' ? `${z.age} yrs` : '—',
               z.gender === 'Female' ? 'F' : z.gender === 'Male' ? 'M' : String(z.gender || '—'),
               z.family ? `#${z.family}` : '—',
-              z.roomNumber ? `${z.building || ''} Rm ${z.roomNumber}`.trim() : z.building || 'Pending',
+              stayRooms(z).length > 1 ? roomsText(z) : z.roomNumber ? `${z.building || ''} Rm ${z.roomNumber}`.trim() : z.building || 'Pending',
             ])
           : [['—', 'No pax selected for this Tour ID', '—', '—', '—', '—', '—']];
 
@@ -1663,7 +1665,7 @@ export const AccountsRequestSlipModal: React.FC<AccountsRequestSlipModalProps> =
                                     {z.family ? `#${z.family}` : '—'}
                                   </td>
                                   <td className="py-2 px-3 text-stone-800 font-medium tabular-nums">
-                                    {z.roomNumber ? `${z.building || ''} Rm ${z.roomNumber}`.trim() : z.building || 'Pending'}
+                                    {stayRooms(z).length > 1 ? roomsText(z) : z.roomNumber ? `${z.building || ''} Rm ${z.roomNumber}`.trim() : z.building || 'Pending'}
                                   </td>
                                 </tr>
                               ))}

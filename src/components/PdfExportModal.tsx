@@ -4,6 +4,7 @@ import { Reservation, Room } from '../types';
 import { generateAdministrativePdf, PdfExportOptions } from '../services/pdfExport';
 import { normalizeDate } from '../services/excelService';
 import { departurePoint } from '../services/stayTimes';
+import { roomsText, stayRooms } from '../services/roomPeriods';
 import { isStarred, starRemarks } from '../utils/idara';
 import { getDistinctBuildings, normalizeBuildingName } from '../services/storage';
 import {
@@ -182,7 +183,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   const displayedPaxManifest = useMemo(() => {
     let list = selectedTourReservations;
     if (buildingFilter !== 'ALL') {
-      list = list.filter((r) => (r.building || '').toLowerCase().includes(buildingFilter.toLowerCase()));
+      list = list.filter((r) => stayRooms(r).some((p) => p.building.toLowerCase().includes(buildingFilter.toLowerCase())));
     }
     if (arrivalDateFilter !== 'ALL') {
       list = list.filter((r) => normalizeDate(r.arrivalDate || r.rawArrivalStr) === arrivalDateFilter);
@@ -193,7 +194,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
         const name = (r.applicantName || r.groupLeadName || '').toLowerCase();
         const its = (r.itsId || '').toLowerCase();
         const fam = (r.family || '').toLowerCase();
-        const rm = (r.roomNumber || '').toLowerCase();
+        const rm = roomsText(r).toLowerCase();
         return name.includes(q) || its.includes(q) || fam.includes(q) || rm.includes(q);
       });
     }
@@ -456,7 +457,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                   <tbody className="divide-y divide-stone-200">
                     {displayedPaxManifest.length > 0 ? (
                       displayedPaxManifest.map((res, idx) => {
-                        const isAllotted = !!res.roomNumber && res.roomNumber.trim() !== '';
+                        const isAllotted = roomsText(res) !== '';
                         return (
                           <tr key={res.id || idx} className="hover:bg-stone-50 [&>td]:px-3 [&>td]:py-2.5 [&>td]:align-top">
                             <td className="text-right text-stone-500 tabular-nums">{idx + 1}</td>
@@ -474,7 +475,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                             <td className="text-stone-800 tabular-nums whitespace-nowrap">{res.family || '—'}</td>
                             <td className="whitespace-nowrap">
                               {isAllotted
-                                ? <span className="font-semibold text-stone-950 tabular-nums">{res.building || 'Hotel'} {res.roomNumber}</span>
+                                ? <span className="font-semibold text-stone-950 tabular-nums">{roomsText(res)}</span>
                                 : <span className={chip('wait')}>Unallotted</span>}
                             </td>
                             <td className="whitespace-nowrap tabular-nums">

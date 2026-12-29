@@ -53,6 +53,8 @@ export interface AllocItem {
   ref: string;
   building: string;
   room: string;
+  /** The app row's whole target: more than one room when the person changes room (see targetOn). */
+  sheet: [string, string];
   how: string;
   app: NkRecord;
   dates: NkRecord[];
@@ -63,6 +65,8 @@ export interface Move {
   person: Person;
   building: string;
   room: string;
+  /** As in AllocItem. */
+  sheet: [string, string];
   how: string;
   nights: Night[];
   from: string[];

@@ -222,8 +222,8 @@ export class Run {
       const want = new Set(days);
       const check = async (): Promise<[unknown[], number]> => {
         const fresh = peopleOnTour(await this.c.current(rm.ref), rm.ref).get(rm.its);
-        const left = (fresh ? fresh.nights : []).filter((n) => want.has(n.day) && n.building === rm.was[0] && n.room === rm.was[1])
-          .map((n) => n.day);
+        const left = (fresh ? fresh.nights : [])
+          .filter((n) => nights.some((x) => x.day === n.day && x.building === n.building && x.room === n.room)).map((n) => n.day);
         return [left, want.size - left.length];
       };
       const [status, detail] = await commit(() => this.c.deallocate(body), check);
@@ -247,7 +247,7 @@ export class Run {
       const days = sortedStrings(mvs.flatMap((mv) => mv.nights.map((n) => n.day)));
       const rows: [string, LogArgs][] = mvs.map((mv) => ['REALLOCATE', {
         ref, its: mv.person.its, name: mv.person.name, arrival: state.get(tupleKey(ref, mv.person.its))?.arrival ?? '',
-        sheet: [bname, rno], before: mv.from.join(', '), nights: mv.nights.map((n) => n.day),
+        sheet: mv.sheet, before: mv.from.join(', '), nights: mv.nights.map((n) => n.day),
       }]);
       let body: ReturnType<typeof reallocPayload>;
       let over: string[];
@@ -309,7 +309,7 @@ export class Run {
       const tids = sortBy(new Set(its.map((it) => it.app.TourID)), (t) => t as number);
       const dates = sortedStrings(its.flatMap((it) => it.dates.map((d) => String(d.ArrivalDate))));
       const rows: [string, LogArgs][] = its.map((it) => ['ALLOCATE', {
-        ref, its: personKey(it.app.ITSId, it.app.ApplicantName), name: String(it.app.ApplicantName).trim(), arrival, sheet: [bname, rno],
+        ref, its: personKey(it.app.ITSId, it.app.ApplicantName), name: String(it.app.ApplicantName).trim(), arrival, sheet: it.sheet,
         nights: it.dates.map((d) => day(d.ArrivalDate)),
       }]);
       let body: ReturnType<typeof allocPayload>;
@@ -340,6 +340,8 @@ export class Run {
       this.progress({ level: 'info', stage: 'allocate', message: `allocating ${names.join(', ')} to ${label}` });
       const [status, detail] = await commit(() => this.c.save(body), () => persisted(this.c, pid, tids, dates, rno, its));
       this.invalidateRooms();
+      // The person's next room, if they change room, must know these days are done (see IsFullyAssigned).
+      if (status === 'done') for (const it of its) for (const d of it.dates) d.isPreviousAssigned = true;
       this.outcome(entry, status, detail, rows.map(([a, kw]) => [a, { ...kw, after: status === 'done' ? place(bname, rno) : '' }]));
     }
   }

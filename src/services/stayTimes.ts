@@ -36,7 +36,7 @@ export function timeOptionsWith(current?: string): string[] {
 }
 
 /** The parts of a stay that say when it leaves its room. */
-type DepartingStay = { departureDate?: string; departureTime?: string; departureTravel?: { kind: string; serviceDate?: string; location?: string; localTime?: string }[] };
+type DepartingStay = { departureDate?: string; departureTime?: string; movesTo?: string; departureTravel?: { kind: string; serviceDate?: string; location?: string; localTime?: string }[] };
 
 /** Minutes after midnight for `08:00 AM`, `16:00`, `4:00 pm` and the like; undefined when unreadable. */
 function minutesOf(value?: string): number | undefined {
@@ -64,9 +64,10 @@ const departureLegs = (r: DepartingStay) => {
  * Where a stay departs from and when, as every screen, slip and report shows it: `Najaf Airport – 4:05 PM` (the
  * flight's take-off from NKERP's travel details), `Safwan – 11:00 AM` or `Subvenue – 8:00 AM`. Never the accommodation
  * check-out time; `—` when NKERP holds no travel for that day. A tour with two flights that day shows both, as NKERP
- * lists them by tour.
+ * lists them by tour. A zair who only changes room that day shows the room they move to.
  */
 export function departurePoint(r?: DepartingStay | null): string {
+  if (r?.movesTo) return `Moves to ${r.movesTo}`;
   const legs = r ? departureLegs(r) : [];
   const flights = legs.filter((l) => l.kind === 'flight');
   const points = (flights.length ? flights : legs).map((l) => {

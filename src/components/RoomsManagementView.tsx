@@ -17,6 +17,7 @@ import { getRoomStatusOnDate, getRoomBookingOnDate, getRoomBookingsOnDate, dedup
 import { AddBuildingAndRoomsModal } from './AddBuildingAndRoomsModal';
 import { RoomEditModal, formatDay, segBtn, segTrack } from './RoomSpecFields';
 import { SwitchRoomTarget } from './SwitchRoomModal';
+import { byRoom } from '../services/roomPeriods';
 import { PageHeader, btn, btnSm, card, chip, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle } from './ui';
 import { SUBVENUE_ARRIVAL_TIME, departurePoint } from '../services/stayTimes';
 import { entryMark } from '../utils/entryOrigin';
@@ -407,9 +408,9 @@ export const RoomsManagementView: React.FC<RoomsManagementViewProps> = ({
                             }
                           }}
                           className={`${btnSm.secondary} ${cardBtn}`}
-                          title="Switch or swap this room's occupants to another room"
+                          title="Change or swap the room of this room's occupants"
                         >
-                          Switch room
+                          Change room
                         </button>
                       )}
 
@@ -512,7 +513,7 @@ export const RoomsManagementView: React.FC<RoomsManagementViewProps> = ({
                           className={`${btnSm.secondary} max-sm:h-10`}
                         >
                           <ArrowRightLeft className="w-4 h-4" />
-                          Switch / swap room
+                          Change / swap room
                         </button>
                       )}
                     </div>
@@ -540,7 +541,7 @@ export const RoomsManagementView: React.FC<RoomsManagementViewProps> = ({
                               }}
                               className={`${btnSm.ghost} shrink-0 max-sm:h-10`}
                             >
-                              Switch
+                              Change
                             </button>
                           )}
                         </li>
@@ -578,7 +579,7 @@ export const RoomsManagementView: React.FC<RoomsManagementViewProps> = ({
                 {onDeleteRoom ? (() => {
                   const inspNum = normalizeRoomNumber(inspectingRoom.roomNumber);
                   const inspBldg = normalizeBuildingName(inspectingRoom.building).toLowerCase();
-                  const hasAnyAllotted = reservations.some(
+                  const hasAnyAllotted = byRoom(reservations).some(
                     (res) =>
                       normalizeRoomNumber(res.roomNumber) === inspNum &&
                       normalizeBuildingName(res.building).toLowerCase() === inspBldg

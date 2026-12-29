@@ -85,7 +85,7 @@ describe('planning', () => {
         RoomAllocatedDates_Current: [{ ApplicantId: 90, IsInfant: false, TourReferenceNo: T2 },
           { ApplicantId: 91, IsInfant: false, TourReferenceNo: T2 }] })) });
     const body = allocPayload({ Id: 1, TotalCapacity: 2 }, [{ app: app(1, T1, '111'), dates: nights('2026-11-20', '2026-11-22'),
-      arrival: '', ref: T1, building: '', room: '', how: '' }]);
+      arrival: '', ref: T1, building: '', room: '', sheet: ['', ''], how: '' }]);
     const need = allocNeed(body);
     assert.deepEqual(capacityProblems(room(['2026-11-19', '2026-11-20']), need), []);
     assert.ok(capacityProblems(room(['2026-11-20', '2026-11-21']), need).length);
@@ -93,9 +93,9 @@ describe('planning', () => {
 
   it('infants take no bed', () => {
     const body = allocPayload({ Id: 1, TotalCapacity: 2 }, [
-      { app: app(1, T1, '111'), dates: nights('2026-11-20', '2026-11-20'), arrival: '', ref: T1, building: '', room: '', how: '' },
+      { app: app(1, T1, '111'), dates: nights('2026-11-20', '2026-11-20'), arrival: '', ref: T1, building: '', room: '', sheet: ['', ''], how: '' },
       { app: app(2, T1, '112', null, '2026-11-20', '2026-11-20', true), dates: nights('2026-11-20', '2026-11-20'),
-        arrival: '', ref: T1, building: '', room: '', how: '' }]);
+        arrival: '', ref: T1, building: '', room: '', sheet: ['', ''], how: '' }]);
     assert.deepEqual(allocNeed(body), [['2026-11-20', 1]]);
     assert.equal(body.lstAccomodationRoomAllocatedDates[0].RoomAllocatedDates_Current.length, 2);
   });
@@ -324,6 +324,47 @@ describe('deallocating', () => {
     await go([row(2, '111', T1, 'SAIFEE', ''), row(3, '222', T2, 'SAIFEE', '108'), ...FILL], fake,
       { tab: new FakeTab([hist('SEEN', 'recorded', T1, '111')]), only: ['allocate'] });
     assert.deepEqual(fake.writes.map(([k]) => k), ['allocate']);
+  });
+});
+
+describe('a person who changes room mid-stay', () => {
+  // The app row for: Saifee 107 on arrival, Burhani 201 from the night of the 21st.
+  const mover = (n: number, its: string) => row(n, its, T1, 'SAIFEE / BURHANI', '107 / 201 FROM 2026-11-21');
+  const whereIs = (fake: FakeNKERP, aid: number) => fake.occ.filter((o) => o[3] === aid).sort((a, b) => a[2].localeCompare(b[2]))
+    .map((o) => `${o[2].slice(8)} ${o[0]} ${o[1]}`);
+
+  it('is allocated each room for its own nights, and marked fully assigned only with the last one', async () => {
+    const fake = new FakeNKERP({ apps: [app(1, T1, '111')] });
+    const { rep, tab } = await go([mover(2, '111')], fake);
+    assert.deepEqual(rep.problems, []);
+    assert.deepEqual(whereIs(fake, 1), ['20 SAIFEE 107', '21 BURHANI 201', '22 BURHANI 201']);
+    assert.deepEqual(fake.writes.map(([, b]) => b.lstApplicantsAllocationStatus[0].IsFullyAssigned), [false, true]);
+    // The history remembers both rooms, so nothing is logged again on the next run.
+    const mem = memory(tab.appended, '2026-11-01').get(JSON.stringify([T1, '111']))!;
+    assert.deepEqual([mem.building, mem.room], ['SAIFEE / BURHANI', '107 / 201 FROM 2026-11-21']);
+  });
+
+  it('is moved only for the nights whose room differs', async () => {
+    const fake = new FakeNKERP({ occ: placed('SAIFEE', '107', '2026-11-20', '2026-11-22', 7, '111', T1) });
+    await go([mover(2, '111')], fake);
+    assert.deepEqual(whereIs(fake, 7), ['20 SAIFEE 107', '21 BURHANI 201', '22 BURHANI 201']);
+    assert.equal(fake.writes.length, 1);
+    await go([mover(2, '111')], fake);
+    assert.equal(fake.writes.length, 1);
+  });
+
+  it('is released from every room when the row goes blank', async () => {
+    const fake = new FakeNKERP({ occ: [...placed('SAIFEE', '107', '2026-11-20', '2026-11-20', 7, '111', T1),
+      ...placed('BURHANI', '201', '2026-11-21', '2026-11-22', 7, '111', T1)] });
+    const { rep } = await go([row(2, '111', T1, 'SAIFEE', ''), ...FILL], fake,
+      { tab: new FakeTab([hist('SEEN', 'recorded', T1, '111', 'Saifee / Burhani', '107 / 201 FROM 2026-11-21')]) });
+    assert.deepEqual([fake.occ, rep.problems], [[], []]);
+  });
+
+  it('leaves nights without a room alone', async () => {
+    const fake = new FakeNKERP({ apps: [app(1, T1, '111')] });
+    await go([row(2, '111', T1, '- / BURHANI', '- / 201 FROM 2026-11-22')], fake);
+    assert.deepEqual(whereIs(fake, 1), ['22 BURHANI 201']);
   });
 });
 

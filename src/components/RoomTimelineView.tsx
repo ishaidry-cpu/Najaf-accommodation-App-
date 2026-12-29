@@ -1,5 +1,5 @@
 import type { ReceptionSlipTab } from './ReceptionDailySlipModal';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,7 +16,6 @@ import {
   Minimize2,
   RefreshCw,
   Plus,
-  Check,
   ArrowRightLeft,
   X
 } from 'lucide-react';
@@ -31,10 +30,12 @@ import {
 } from '../services/storage';
 import { checkTurnoverTimingConflict } from '../utils/turnoverTiming';
 import { formatDay, segBtn, segTrack } from './RoomSpecFields';
-import { btn, btnSm, card, chip, field, fieldLabel, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle, panel } from './ui';
+import { btn, btnSm, card, chip, field, fieldLabel, fieldSm, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle } from './ui';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME, departureMinutes, roomLeaveTime } from '../services/stayTimes';
 import { RoomDepartures, arrivalTimeOf, departureTimeOf, formatStay, shortTour, sortByDeparture } from './RoomDepartures';
 import { TravelDetails } from './TravelDetails';
+import type { SwitchRoomTarget } from './SwitchRoomModal';
+import { byRoom } from '../services/roomPeriods';
 import { entryMark } from '../utils/entryOrigin';
 
 /** Toolbar controls grow to a full 40px touch target on phones. */
@@ -70,27 +71,27 @@ interface RoomTimelineViewProps {
   rooms: Room[];
   reservations: Reservation[];
   onAllotRoom: (reservationId: string, building: string, roomNumber: string) => void;
-  onBatchAllotFamily?: (tourRefNo: string, family: string, building: string, roomNumber: string) => void;
   onAddReservation?: (newReservation: Reservation) => boolean | void;
   userRole?: UserRole;
   onOpenReceptionSlip?: (tab?: ReceptionSlipTab) => void;
-  onOpenQuickAllotModal?: (res: Reservation) => void;
+  onOpenSwitchRoomModal?: (target: SwitchRoomTarget) => void;
   onOpenAddBuildingRooms?: () => void;
   onRefreshLiveComputerData?: () => Promise<void> | void;
 }
 
 export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
   rooms,
-  reservations,
+  reservations: stays,
   onAllotRoom,
-  onBatchAllotFamily,
   onAddReservation,
   userRole = 'admin',
   onOpenReceptionSlip,
-  onOpenQuickAllotModal,
+  onOpenSwitchRoomModal,
   onOpenAddBuildingRooms,
   onRefreshLiveComputerData,
 }) => {
+  // Room by room: a stay that changes room shows in each room on its own dates.
+  const reservations = useMemo(() => byRoom(stays), [stays]);
   const isReadOnly = userRole === 'receptionist';
 
   // Refresh Timeline state (refreshes all data on same computer without changing startDateStr)
@@ -144,13 +145,6 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
   const [hoveredReservation, setHoveredReservation] = useState<Reservation | null>(null);
   const [inspectedRoomTimeline, setInspectedRoomTimeline] = useState<Room | null>(null);
 
-  // In-modal Room Change state for Guest Stay & Room Details
-  const [modalChangeBuilding, setModalChangeBuilding] = useState<string>('Saifee');
-  const [modalChangeRoomNumber, setModalChangeRoomNumber] = useState<string>('');
-  const [modalChangeApplyToFamily, setModalChangeApplyToFamily] = useState<boolean>(true);
-  const [modalRoomChangeSuccess, setModalRoomChangeSuccess] = useState<string | null>(null);
-  const [modalRoomChangeError, setModalRoomChangeError] = useState<string | null>(null);
-
   // Instant Room Booking Modal state (when clicking vacant slot)
   const [instantBookingModal, setInstantBookingModal] = useState<{ room: Room; dateStr: string } | null>(null);
   const [instantTourId, setInstantTourId] = useState<string>('');
@@ -168,16 +162,6 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
   const [instantItsId, setInstantItsId] = useState<string>('');
   const [instantError, setInstantError] = useState<string | null>(null);
   const [instantSuccess, setInstantSuccess] = useState<string | null>(null);
-
-  // Sync in-modal change room defaults when hoveredReservation changes
-  useEffect(() => {
-    if (hoveredReservation) {
-      setModalChangeBuilding(hoveredReservation.building || 'Saifee');
-      setModalChangeRoomNumber(hoveredReservation.roomNumber || '');
-      setModalRoomChangeSuccess(null);
-      setModalRoomChangeError(null);
-    }
-  }, [hoveredReservation]);
 
   // Full-width expand state
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
@@ -335,8 +319,9 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
           return b === rBldg && n === rNum && (res.departureDate || '').slice(0, 10) === dateStr;
         });
 
-        arrCount += rArrs.length;
-        depCount += rDeps.length;
+        // Changing room is neither an arrival nor a departure.
+        arrCount += rArrs.filter((res) => !res.movesFrom).length;
+        depCount += rDeps.filter((res) => !res.movesTo).length;
       });
 
       map.set(dateStr, {
@@ -1264,11 +1249,11 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                 </div>
               </dl>
 
-              {/* Current room, and changing it right here */}
+              {/* The room, changed from the button below */}
               <div className="pt-5 border-t border-stone-200 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-xs text-stone-500">Current allotted room</div>
+                    <div className="text-xs text-stone-500">Room on these dates</div>
                     <div className="mt-0.5 text-[15px] font-semibold text-stone-950">
                       {hoveredReservation.building || 'Saifee'} Hotel, room {hoveredReservation.roomNumber || 'unallotted'}
                     </div>
@@ -1277,127 +1262,6 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
                     {hoveredReservation.roomNumber ? 'Allotted' : 'Pending room'}
                   </span>
                 </div>
-
-                {/* Direct Room Change Controls */}
-                {!isReadOnly && (
-                  <div className={`${panel} p-4 space-y-3`}>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-sm font-semibold text-stone-900">
-                        <ArrowRightLeft className="w-4 h-4 text-stone-500" />
-                        <span>Change room directly</span>
-                      </span>
-                      {onOpenQuickAllotModal && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = hoveredReservation;
-                            setHoveredReservation(null);
-                            onOpenQuickAllotModal(res);
-                          }}
-                          className={`${btnSm.ghost} ${tap} -mr-2`}
-                        >
-                          Advanced reassignment
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                      <div className="sm:col-span-4">
-                        <label htmlFor="timeline-change-building" className={fieldLabel}>
-                          Building
-                        </label>
-                        <select
-                          id="timeline-change-building"
-                          value={modalChangeBuilding}
-                          onChange={(e) => {
-                            setModalChangeBuilding(e.target.value);
-                            setModalChangeRoomNumber('');
-                            setModalRoomChangeSuccess(null);
-                            setModalRoomChangeError(null);
-                          }}
-                          className={field}
-                        >
-                          {distinctBuildings.map((b) => (
-                            <option key={b} value={b}>{b} Hotel</option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="sm:col-span-8">
-                        <label htmlFor="timeline-change-room" className={fieldLabel}>
-                          Choose new room
-                        </label>
-                        <select
-                          id="timeline-change-room"
-                          value={modalChangeRoomNumber}
-                          onChange={(e) => {
-                            setModalChangeRoomNumber(e.target.value);
-                            setModalRoomChangeSuccess(null);
-                            setModalRoomChangeError(null);
-                          }}
-                          className={field}
-                        >
-                          <option value="">Select room number</option>
-                          {rooms
-                            .filter((rm) => rm.building.toLowerCase() === modalChangeBuilding.toLowerCase())
-                            .sort((a, b) => {
-                              const numA = parseInt(a.roomNumber.replace(/\D/g, '')) || 0;
-                              const numB = parseInt(b.roomNumber.replace(/\D/g, '')) || 0;
-                              return numA - numB;
-                            })
-                            .map((rm) => {
-                              const isCurrent = rm.roomNumber === hoveredReservation.roomNumber && rm.building.toLowerCase() === (hoveredReservation.building || '').toLowerCase();
-                              return (
-                                <option key={rm.id} value={rm.roomNumber}>
-                                  Room {rm.roomNumber} (Cap: {rm.capacity}{rm.buffer ? `+${rm.buffer}` : ''} • {rm.toiletType || 'Std'}{isCurrent ? ' • CURRENT' : ''})
-                                </option>
-                              );
-                            })}
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* Family propagation checkbox if other family members exist */}
-                    {(() => {
-                      const famMembers = reservations.filter(
-                        (r) =>
-                          r.tourRefNo === hoveredReservation.tourRefNo &&
-                          r.family &&
-                          r.family === hoveredReservation.family &&
-                          r.id !== hoveredReservation.id
-                      );
-                      if (famMembers.length === 0) return null;
-                      return (
-                        <label className="flex items-start gap-2 min-h-10 py-1 text-[13px] text-stone-800 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={modalChangeApplyToFamily}
-                            onChange={(e) => setModalChangeApplyToFamily(e.target.checked)}
-                            className="mt-0.5 w-4 h-4 rounded"
-                          />
-                          <span>
-                            Also change room for other {famMembers.length} member{famMembers.length > 1 ? 's' : ''} of Family {hoveredReservation.family}
-                          </span>
-                        </label>
-                      );
-                    })()}
-
-                    {modalRoomChangeSuccess && (
-                      <div className="flex items-start gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-[13px] font-medium text-emerald-800 animate-in fade-in">
-                        <CheckCircle2 className="w-4 h-4 mt-0.5 text-emerald-700 shrink-0" />
-                        <span>{modalRoomChangeSuccess}</span>
-                      </div>
-                    )}
-
-                    {modalRoomChangeError && (
-                      <div role="alert" className="flex items-start gap-2 rounded-lg bg-rose-50 px-3 py-2 text-[13px] font-medium text-rose-700 animate-in fade-in">
-                        <AlertCircle className="w-4 h-4 mt-0.5 text-rose-700 shrink-0" />
-                        <span>{modalRoomChangeError}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -1405,38 +1269,17 @@ export const RoomTimelineView: React.FC<RoomTimelineViewProps> = ({
               <button type="button" onClick={() => setHoveredReservation(null)} className={btn.secondary}>
                 Close
               </button>
-              {!isReadOnly && (
+              {onOpenSwitchRoomModal && (
                 <button
                   type="button"
-                  disabled={!modalChangeRoomNumber || (modalChangeRoomNumber === hoveredReservation.roomNumber && modalChangeBuilding.toLowerCase() === (hoveredReservation.building || '').toLowerCase())}
                   onClick={() => {
-                    if (!modalChangeRoomNumber) {
-                      setModalRoomChangeError('Please select a room to assign.');
-                      return;
-                    }
-                    const targetBldg = modalChangeBuilding;
-                    const targetRoom = modalChangeRoomNumber;
-
-                    onAllotRoom(hoveredReservation.id, targetBldg, targetRoom);
-
-                    if (modalChangeApplyToFamily && onBatchAllotFamily && hoveredReservation.family) {
-                      onBatchAllotFamily(
-                        hoveredReservation.tourRefNo,
-                        hoveredReservation.family,
-                        targetBldg,
-                        targetRoom
-                      );
-                    }
-
-                    setModalRoomChangeSuccess(`✓ Successfully assigned Room ${targetRoom} (${targetBldg} Hotel)!`);
-                    setHoveredReservation((prev) =>
-                      prev ? { ...prev, building: targetBldg, roomNumber: targetRoom } : null
-                    );
+                    onOpenSwitchRoomModal({ reservations: [hoveredReservation] });
+                    setHoveredReservation(null);
                   }}
                   className={btn.primary}
                 >
-                  <Check className="w-4 h-4" />
-                  <span>Confirm room change</span>
+                  <ArrowRightLeft className="w-4 h-4" />
+                  Change room
                 </button>
               )}
             </div>

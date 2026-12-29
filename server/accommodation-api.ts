@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { NkerpClient } from './nkerp-sync/nkerpClient.js';
 import { credentialStatus, MissingCredentials } from './nkerp-sync/credentials.js';
-import { norm, familyNo, personKey } from './nkerp-sync/util.js';
+import { norm, familyNo, joinTarget, personKey } from './nkerp-sync/util.js';
 import { dispatch, json, type HandlerDeps } from './nkerp-sync/handlers.js';
 import { photoIndex, photoResponse } from './nkerp-photos.js';
 import { createPull, explainTour, removalKey, type HiddenStay, type StoredReservation } from './nkerp-pull.js';
 import { expiry, guests, localHistory, prune, read, removals, rooms, stayDates, transaction, write } from './accommodation-store.js';
 import { normalizeRules } from '../src/services/allocationRules.js';
+import { settleRooms, stayRooms } from '../src/services/roomPeriods.js';
 import { generateSaifeeBurhani114Rooms, generateBadriRooms, reconcileOfficialSaifeeBurhaniRooms, pruneLegacyBadriRooms, deduplicateRooms } from '../src/services/storage.js';
 import type { Room } from '../src/types/index.js';
 import { applicantChoice, ApprovalError, approvalClient, approvedList, approvedOpen, approveTour, createApprovalRefresh, openApproved, reapproveApproved,
@@ -50,7 +51,7 @@ function saveChanges(input: unknown) {
     throw new InvalidChanges('Invalid changes.');
   }
   return transaction(() => {
-      const current = new Map(read<(StoredReservation|Room)[]>(collection,[]).map(r => [r.id,r]));
+      const current = new Map<string, StoredReservation|Room>((collection === 'rooms' ? rooms() : guests() as StoredReservation[]).map(r => [r.id,r]));
       const deleted = removals();
       for (const {id,before,after} of changes) {
         const row = current.get(id);
@@ -84,7 +85,9 @@ function saveChanges(input: unknown) {
         }
         if (collection === 'reservations') {
           const stay = next as StoredReservation;
-          if ('building' in after || 'roomNumber' in after) stay.allocationObservedOnly = false;
+          // A page opened before room dates existed sets only the room: that still means the whole stay.
+          stay.roomPeriods = settleRooms(row as StoredReservation | undefined, stay).roomPeriods;
+          if ('building' in after || 'roomNumber' in after || 'roomPeriods' in after) stay.allocationObservedOnly = false;
           stay.localFields = [...new Set([...(stay.localFields || []), ...Object.keys(after).filter(k=>k !== 'id')])];
           stay.updatedAt = new Date().toISOString();
           stay.createdAt ||= stay.updatedAt;
@@ -119,11 +122,14 @@ export function accommodationApi(onChange: () => void = () => {}) {
     readHistory: localHistory.read,
     depsFactory: (apply,progress,signal) => ({
       nkerp: new NkerpClient({ allowWrite: apply, signal }),
-      readSheet: async () => (guests() as StoredReservation[]).filter(r => !r.allocationObservedOnly).map((r,i) => ({
+      readSheet: async () => (guests() as StoredReservation[]).filter(r => !r.allocationObservedOnly).map((r,i) => {
+        const [building, room] = joinTarget(stayRooms(r));
+        return {
         // A zair without an ITS is matched to NKERP by name.
         row: i+1, its: personKey(r.itsId, r.applicantName), name:r.applicantName, family:familyNo(r.family), ref:norm(r.tourRefNo),
-        building:norm(r.building), room:norm(r.roomNumber), arrival:r.arrivalDate || null, arrival_text:r.rawArrivalStr || r.arrivalDate,
-      })),
+        building, room, arrival:r.arrivalDate || null, arrival_text:r.rawArrivalStr || r.arrivalDate,
+        };
+      }),
       history: localHistory, progress, signal, concurrency:6,
     }),
   };

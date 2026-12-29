@@ -77,6 +77,7 @@ import { CategoriesModal } from './components/CategoriesModal';
 import { PdfExportModal } from './components/PdfExportModal';
 import { PdfExportOptions } from './services/pdfExport';
 import { roomLeaveTime } from './services/stayTimes';
+import { byRoom, moveToRoom, nightsWithin, partOfStay, roomsDuring, roomText, sameRoom, settleRooms, shortDay, stayRooms, type RoomNights } from './services/roomPeriods';
 import { RoleManagementModal } from './components/RoleManagementModal';
 import { QuickRoomAllotModal } from './components/QuickRoomAllotModal';
 import { SwitchRoomModal, SwitchRoomTarget } from './components/SwitchRoomModal';
@@ -220,12 +221,14 @@ export default function App() {
   /**
    * Every allocation rule a manual allotment of `members` to a room breaks: the standing rules and planner
    * instructions, plus capacity (buffer beds included) and same-day turnover. `others` is who else is in the app.
+   * `nights` limits the check to the nights the room is for.
    */
-  const manualWarnings = (members: Reservation[], building: string, roomNumber: string, others: Reservation[] = reservations): RuleWarning[] => {
+  const manualWarnings = (stays: Reservation[], building: string, roomNumber: string, others: Reservation[] = reservations, nights: RoomNights = {}): RuleWarning[] => {
     const room = findRoom(building, roomNumber);
+    const members = stays.flatMap((m) => { const span = nightsWithin(m, nights); return span ? [partOfStay(m, span)] : []; });
     if (!room || !members.length || !roomNumber) return [];
     // Re-choosing the room they already have changes nothing.
-    if (members.every((m) => (m.building || '').toLowerCase() === room.building.toLowerCase() && (m.roomNumber || '').toLowerCase() === room.roomNumber.toLowerCase())) return [];
+    if (stays.every((m) => roomsDuring(m, nights).every((p) => sameRoom(p, room)))) return [];
     const ids = new Set(members.map((m) => m.id));
     const pool = others.filter((r) => !ids.has(r.id));
     const first = members[0];
@@ -272,6 +275,15 @@ export default function App() {
   const confirmPlannerOverride: ConfirmOverride = ({ guestName, building, roomNumber, warnings, onProceed }) => {
     setOverridePrompt({ action: 'planner', guestName, logNow: false, moves: [{ members: [], building, roomNumber, warnings }],
       onProceed: (_note, admin) => onProceed(admin) });
+  };
+
+  // Screens list people room by room (see byRoom): these windows always work on the whole stay.
+  const wholeStays = (list: Reservation[]) => [...new Map(list.map((r) => [r.id, reservations.find((x) => x.id === r.id) ?? r])).values()];
+  const openSwitchRoom = (target: SwitchRoomTarget) => setSwitchRoomTarget({ ...target, reservations: wholeStays(target.reservations) });
+  const openQuickAllot = (res: Reservation) => {
+    const [stay] = wholeStays([res]);
+    if (stayRooms(stay).length > 1) setSwitchRoomTarget({ reservations: [stay], initialScope: 'single' });
+    else setQuickAllotTarget(stay);
   };
 
   const roomLabel = (r: Pick<Reservation, 'building' | 'roomNumber'>) => (r.roomNumber ? `${r.building || ''} ${r.roomNumber}`.trim() : undefined);
@@ -365,6 +377,8 @@ export default function App() {
     const ref = collection === 'reservations' ? reservationsRef : roomsRef;
     const before = ref.current as T[];
     if (collection === 'reservations') {
+      const saved = new Map((before as Reservation[]).map((r) => [r.id, r]));
+      next = (next as Reservation[]).map((r) => settleRooms(saved.get(r.id), r)) as T[];
       reservationsRef.current = next as Reservation[];
       setReservations(reservationsRef.current);
     } else {
@@ -590,30 +604,8 @@ export default function App() {
     const target = reservations.find((r) => r.id === reservationId);
     if (!target) return;
 
-    const hadPreviousRoom = !!target.roomNumber && String(target.roomNumber).trim() !== '';
-    const isChanged = hadPreviousRoom && String(target.roomNumber) !== String(roomNumber) && roomNumber !== '';
-    const newHistory = target.roomChangeHistory ? [...target.roomChangeHistory] : [];
-    if (isChanged) {
-      newHistory.push({
-        fromRoom: target.roomNumber,
-        fromBuilding: target.building,
-        toRoom: roomNumber,
-        toBuilding: building,
-        changedAt: new Date().toISOString(),
-        reason: forceReason || 'Room changed via Room Allotment',
-      });
-    }
-
-    const updatedRes: Reservation = {
-      ...target,
-      building,
-      roomNumber,
-      isRoomChanged: target.isRoomChanged || isChanged,
-      roomChangeHistory: newHistory,
-      updatedAt: new Date().toISOString(),
-    };
-
-    handleUpdateReservation(updatedRes);
+    const isChanged = !!target.roomNumber && !!roomNumber && !sameRoom(target, { building, roomNumber });
+    handleUpdateReservation(moveToRoom(target, { building, roomNumber }, {}, forceReason || 'Room changed via Room Allotment'));
     showToast(
       roomNumber
         ? `${isChanged ? `Changed room from ${target.roomNumber} to ${roomNumber}` : `Allotted ${building} Hotel Room ${roomNumber}`} for ${target.applicantName}`
@@ -638,6 +630,11 @@ export default function App() {
       executeDirectAllot(reservationId, building, '', 'Room allotment cleared');
       return;
     }
+    // Rooms by date: say for which nights instead of replacing them all.
+    if (stayRooms(target).length > 1) {
+      setSwitchRoomTarget({ reservations: [target], initialScope: 'single' });
+      return;
+    }
 
     const warnings = manualWarnings([target], building, roomNumber);
     confirmManualAllot('allot', [{ members: [target], building, roomNumber, warnings, fromRoom: roomLabel(target) }], target.applicantName,
@@ -657,28 +654,7 @@ export default function App() {
     const now = new Date().toISOString();
     const updated = reservations.map((r) => {
       if (matchIds.has(r.id)) {
-        const hadPreviousRoom = !!r.roomNumber && String(r.roomNumber).trim() !== '';
-        const isChanged = hadPreviousRoom && String(r.roomNumber) !== String(roomNumber) && roomNumber !== '';
-        const newHistory = r.roomChangeHistory ? [...r.roomChangeHistory] : [];
-        if (isChanged) {
-          newHistory.push({
-            fromRoom: r.roomNumber,
-            fromBuilding: r.building,
-            toRoom: roomNumber,
-            toBuilding: building,
-            changedAt: now,
-            reason: forceReason || (family ? `Family ${family} batch reallocation` : 'Batch reallocation'),
-          });
-        }
-
-        return {
-          ...r,
-          building,
-          roomNumber,
-          isRoomChanged: r.isRoomChanged || isChanged,
-          roomChangeHistory: newHistory,
-          updatedAt: now,
-        };
+        return moveToRoom(r, { building, roomNumber }, {}, forceReason || (family ? `Family ${family} batch reallocation` : 'Batch reallocation'), now);
       }
       return r;
     });
@@ -728,6 +704,12 @@ export default function App() {
           : 'Choose the zaereen to allot: this zair has no family code, so allot them on their own.',
         'error'
       );
+      return;
+    }
+
+    // Rooms by date: say for which nights instead of replacing them all.
+    if (roomNumber && matches.some((m) => stayRooms(m).length > 1)) {
+      setSwitchRoomTarget({ reservations: matches, initialScope: 'group' });
       return;
     }
 
@@ -799,6 +781,8 @@ export default function App() {
     options: {
       swapWithExistingOccupants: boolean;
       reason?: string;
+      /** The nights to change; every night of the stay when left out. */
+      nights?: RoomNights;
     }
   ) => {
     const sourceIdSet = new Set(sourceReservationIds);
@@ -806,90 +790,51 @@ export default function App() {
     if (sourceList.length === 0) return;
 
     const primary = sourceList[0];
-    const originBuilding = primary.building || 'Saifee';
-    const originRoom = primary.roomNumber || '';
+    const nights = options.nights ?? {};
+    const span = nightsWithin(primary, nights);
+    if (!span) return;
+    const origin = roomsDuring(primary, nights)[0];
+    const originBuilding = origin.building || 'Saifee';
+    const originRoom = origin.roomNumber;
+    const target = { building: targetBuilding, roomNumber: targetRoomNumber };
     const now = new Date().toISOString();
+    const whenText = nights.from || nights.to ? ` for ${shortDay(span.from)} – ${shortDay(span.to)}` : '';
 
-    // Occupants who move back to the origin room in a swap.
-    let targetOccupantIdSet = new Set<string>();
-    let overlappingOccupants: Reservation[] = [];
-    if (options.swapWithExistingOccupants && originRoom) {
-      const arrivalDate = primary.arrivalDate || primary.arrivalDateTime || primary.rawArrivalStr || '';
-      const departureDate = primary.departureDate || primary.departureDateTime || primary.rawDepartureStr || '';
-      overlappingOccupants = getRoomBookingsForDuration(targetBuilding, targetRoomNumber, arrivalDate, departureDate,
-        reservations.filter((r) => !sourceIdSet.has(r.id)));
-      targetOccupantIdSet = new Set(overlappingOccupants.map((o) => o.id));
-    }
+    // Occupants who move back to the origin room in a swap, each for the nights they share with it.
+    const swapped = options.swapWithExistingOccupants && originRoom
+      ? getRoomBookingsForDuration(targetBuilding, targetRoomNumber, span.from, span.to, reservations.filter((r) => !sourceIdSet.has(r.id)))
+        .map((o) => ({ stay: o, nights: {
+          from: o.movesFrom && o.arrivalDate > (nights.from || '') ? o.arrivalDate : nights.from,
+          to: o.movesTo && (!nights.to || o.departureDate < nights.to) ? o.departureDate : nights.to,
+        } as RoomNights }))
+      : [];
+    const overlappingOccupants = swapped.map((o) => partOfStay(o.stay, nightsWithin(o.stay, o.nights)!));
+    const targetOccupantIdSet = new Set(swapped.map((o) => o.stay.id));
 
     // Allocation rules for each move. The Admin may override them after the warning.
     const stayers = reservations.filter((r) => !sourceIdSet.has(r.id) && !targetOccupantIdSet.has(r.id));
-    const moves: OverrideMove[] = [{ members: sourceList, building: targetBuilding, roomNumber: targetRoomNumber, fromRoom: roomLabel(primary),
-      warnings: manualWarnings(sourceList, targetBuilding, targetRoomNumber, stayers) }];
+    const moves: OverrideMove[] = [{ members: sourceList, building: targetBuilding, roomNumber: targetRoomNumber, fromRoom: roomLabel(origin),
+      warnings: manualWarnings(sourceList, targetBuilding, targetRoomNumber, stayers, nights) }];
     if (overlappingOccupants.length) moves.push({ members: overlappingOccupants, building: originBuilding, roomNumber: originRoom,
       fromRoom: `${targetBuilding} ${targetRoomNumber}`, warnings: manualWarnings(overlappingOccupants, originBuilding, originRoom, stayers) });
     const applySwap = (note?: string) => {
     const reasonFor = (fallback: string) => [options.reason || fallback, note].filter(Boolean).join(' · ');
     const updated = reservations.map((r) => {
       if (sourceIdSet.has(r.id)) {
-        const hadPrev = !!r.roomNumber && String(r.roomNumber).trim() !== '';
-        const isChanged =
-          hadPrev &&
-          (String(r.roomNumber) !== String(targetRoomNumber) ||
-            String(r.building || '').toLowerCase() !== String(targetBuilding).toLowerCase());
-        const history = r.roomChangeHistory ? [...r.roomChangeHistory] : [];
-        if (isChanged) {
-          history.push({
-            fromRoom: r.roomNumber,
-            fromBuilding: r.building,
-            toRoom: targetRoomNumber,
-            toBuilding: targetBuilding,
-            changedAt: now,
-            reason: reasonFor(options.swapWithExistingOccupants
-              ? `Swapped rooms with ${targetBuilding} Rm ${targetRoomNumber}`
-              : 'Switched room'),
-          });
-        }
-        return {
-          ...r,
-          building: targetBuilding,
-          roomNumber: targetRoomNumber,
-          isRoomChanged: r.isRoomChanged || isChanged,
-          roomChangeHistory: history,
-          updatedAt: now,
-        };
+        return moveToRoom(r, target, nights, reasonFor(options.swapWithExistingOccupants ? `Swapped rooms with ${roomText(target)}` : 'Changed room'), now);
       }
-
-      if (targetOccupantIdSet.has(r.id)) {
-        const history = r.roomChangeHistory ? [...r.roomChangeHistory] : [];
-        history.push({
-          fromRoom: r.roomNumber,
-          fromBuilding: r.building,
-          toRoom: originRoom,
-          toBuilding: originBuilding,
-          changedAt: now,
-          reason: reasonFor(`Swapped rooms with ${originBuilding} Rm ${originRoom}`),
-        });
-        return {
-          ...r,
-          building: originBuilding,
-          roomNumber: originRoom,
-          isRoomChanged: true,
-          roomChangeHistory: history,
-          updatedAt: now,
-        };
-      }
-
-      return r;
+      return swapped.filter((o) => o.stay.id === r.id)
+        .reduce((stay, o) => moveToRoom(stay, { building: originBuilding, roomNumber: originRoom }, o.nights, reasonFor(`Swapped rooms with ${originBuilding} ${originRoom}`), now), r);
     });
 
     handleBatchUpdateReservations(updated);
     if (options.swapWithExistingOccupants && targetOccupantIdSet.size > 0) {
       showToast(
-        `Swapped ${originBuilding} Rm ${originRoom} (${sourceList.length} pax) ↔ ${targetBuilding} Rm ${targetRoomNumber} (${targetOccupantIdSet.size} pax)`
+        `Swapped ${originBuilding} Rm ${originRoom} (${sourceList.length} pax) ↔ ${targetBuilding} Rm ${targetRoomNumber} (${targetOccupantIdSet.size} pax)${whenText}`
       );
     } else {
       showToast(
-        `Switched ${sourceList.length > 1 ? `${sourceList.length} zaereen` : primary.applicantName} to ${targetBuilding} Rm ${targetRoomNumber}`
+        `Changed ${sourceList.length > 1 ? `${sourceList.length} zaereen` : primary.applicantName} to ${targetBuilding} Rm ${targetRoomNumber}${whenText}`
       );
     }
     };
@@ -1027,6 +972,7 @@ export default function App() {
           roomNumber: existingRoom || impRoom || '',
           building: existingRoom ? (match.building || imp.building || '') : (imp.building || match.building || ''),
           roomId: existingRoom ? (match.roomId || imp.roomId) : imp.roomId,
+          roomPeriods: existingRoom ? match.roomPeriods : undefined,
           isRoomChanged: match.isRoomChanged || imp.isRoomChanged,
           roomChangeHistory: match.roomChangeHistory || imp.roomChangeHistory,
           idara: imp.idara || match.idara,
@@ -1129,7 +1075,7 @@ export default function App() {
     if (targetRoom) {
       const targetNum = normalizeRoomNumber(targetRoom.roomNumber);
       const targetBldg = normalizeBuildingName(targetRoom.building).toLowerCase();
-      const hasAllottedGuests = reservations.some(
+      const hasAllottedGuests = byRoom(reservations).some(
         (res) =>
           normalizeRoomNumber(res.roomNumber) === targetNum &&
           normalizeBuildingName(res.building).toLowerCase() === targetBldg
@@ -1200,8 +1146,8 @@ export default function App() {
               }
             }}
             userRole={userRole}
-            onOpenQuickAllotModal={isReceptionist ? undefined : (res) => setQuickAllotTarget(res)}
-            onOpenSwitchRoomModal={isReceptionist ? undefined : (target) => setSwitchRoomTarget(target)}
+            onOpenQuickAllotModal={isReceptionist ? undefined : openQuickAllot}
+            onOpenSwitchRoomModal={isReceptionist ? undefined : openSwitchRoom}
             isLiveBackendConnected={isLiveBackendConnected}
             pullStatus={pullStatus}
             isPulling={manualPullRunning}
@@ -1241,8 +1187,8 @@ export default function App() {
             onBatchAllotFamily={handleBatchAllotFamily}
             onAllotRoom={handleAllotRoom}
             userRole={userRole}
-            onOpenQuickAllotModal={(res) => setQuickAllotTarget(res)}
-            onOpenSwitchRoomModal={(target) => setSwitchRoomTarget(target)}
+            onOpenQuickAllotModal={openQuickAllot}
+            onOpenSwitchRoomModal={openSwitchRoom}
             hiddenStays={hiddenStays}
             onHiddenStaysRestored={(count) => {
               setHiddenStays((n) => Math.max(0, n - count));
@@ -1307,7 +1253,7 @@ export default function App() {
             onResetRoomsToSaifeeBurhani={handleResetToSaifeeBurhaniRooms}
             onAddRooms={isReceptionist ? undefined : handleAddRooms}
             onDeleteRoom={isReceptionist ? undefined : handleDeleteRoom}
-            onOpenSwitchRoomModal={isReceptionist ? undefined : (target) => setSwitchRoomTarget(target)}
+            onOpenSwitchRoomModal={isReceptionist ? undefined : openSwitchRoom}
           />
         )}
       </main>
@@ -1424,7 +1370,7 @@ export default function App() {
           onBatchAllotFamily={handleBatchAllotFamily}
           onOpenSwitchRoomModal={(target) => {
             setQuickAllotTarget(null);
-            setSwitchRoomTarget(target);
+            openSwitchRoom(target);
           }}
         />
       )}

@@ -14,7 +14,7 @@ import type {
   AllocItem, Cleared, MemoryEntry, Move, NkRecord, Notes, Person, Removal, Resolution, SheetIndex, SheetRow,
   Skipped, StateEntry,
 } from './types.js';
-import { day, familyNo, groupBy, NAME_KEY, norm, parseTupleKey, personKey, place, sortBy, sortedStrings, tupleKey, whoIs } from './util.js';
+import { day, familyNo, groupBy, NAME_KEY, norm, parseTupleKey, personKey, place, sortBy, sortedStrings, targetOn, tupleKey, whoIs } from './util.js';
 
 /** Ordered multi-map used for notes (keeps Python defaultdict(list) insertion order). */
 export function addNote(notes: Notes, key: string, value: string): void {
@@ -151,7 +151,11 @@ export function plan(sheet: SheetRow[], apps: NkRecord[], today: string):
         how += ` (Sheet arrival ${arrival}, NKERP ${nk} used)`;
       }
       matched.add(its);
-      out.push({ arrival, ref, building: res.target[0], room: res.target[1], how, app: a, dates });
+      // Someone who changes room gets one allocation per room, each for its own days.
+      for (const [k, own] of groupBy(dates, (d) => tupleKey(...(targetOn(res.target, day(d.ArrivalDate)) ?? [])))) {
+        const [building, room] = parseTupleKey<[string, string]>(k);
+        if (room) out.push({ arrival, ref, building, room, sheet: res.target, how, app: a, dates: own });
+      }
     }
     const candIts = new Set(cands.map((a) => personKey(a.ITSId, a.ApplicantName)));
     for (const k of ix.its_room.keys()) {
@@ -233,10 +237,14 @@ export function planSync(sheet: SheetRow[], current: Map<string, Map<string, Per
       if (res.kind !== 'room') continue;
       const target = res.target;
       remember(ref, its, p.name, target, res.how, p.nights.length ? p.nights[0].day : '');
-      const wrong = p.nights.filter((n) => n.day >= today && (n.building !== target[0] || n.room !== target[1]));
-      if (wrong.length) {
-        moves.push({ ref, person: p, building: target[0], room: target[1], how: res.how, nights: wrong,
-          from: sortedStrings(wrong.map((n) => place(n.building, n.room))) });
+      const wrong = p.nights.filter((n) => {
+        const own = targetOn(target, n.day);
+        return n.day >= today && own && (n.building !== own[0] || n.room !== own[1]);
+      });
+      for (const [k, nights] of groupBy(wrong, (n) => tupleKey(...targetOn(target, n.day)!))) {
+        const [building, room] = parseTupleKey<[string, string]>(k);
+        moves.push({ ref, person: p, building, room, sheet: target, how: res.how, nights,
+          from: sortedStrings(nights.map((n) => place(n.building, n.room))) });
       }
     }
   }
@@ -267,7 +275,10 @@ export function planSync(sheet: SheetRow[], current: Map<string, Map<string, Per
     }
     const was: [string, string] = [m.building, m.room];
     const future = (p ? p.nights : []).filter((n) => n.day >= today);
-    const mine = future.filter((n) => n.building === was[0] && n.room === was[1]);
+    const mine = future.filter((n) => {
+      const own = targetOn(was, n.day);
+      return own && n.building === own[0] && n.room === own[1];
+    });
     const base = { ref, its, name: p?.name || m.name, arrival: m.arrival, was };
     if (!future.length) {
       cleared.push({ ...base, details: 'Sheet cleared; NKERP has no Najaf nights from today' });

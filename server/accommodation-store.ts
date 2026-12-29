@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { Reservation, Room } from '../src/types/index.js';
-import { parseArrival, personKey } from './nkerp-sync/util.js';
+import { withRoomOn } from '../src/services/roomPeriods.js';
+import { parseArrival, personKey, todayIn } from './nkerp-sync/util.js';
 import type { HistoryRow } from './nkerp-sync/types.js';
 
 export interface StorageDriver {
@@ -23,7 +24,8 @@ export const write = (key: string, value: unknown) => store().write(key, value);
 export const remove = (key: string) => store().remove(key);
 export const transaction = <T>(fn: () => T): T => store().transaction(fn);
 
-export const guests = () => read<Reservation[]>('reservations', []);
+/** Every stay. One that changes room reads as being in the room it has today. */
+export const guests = () => { const today = todayIn(); return read<Reservation[]>('reservations', []).map(r => withRoomOn(r, today)); };
 export const rooms = () => read<Room[]>('rooms', []);
 export function expiry(r: Pick<Reservation,'departureDate'|'departureTime'>) {
   const departureDate = parseArrival(r.departureDate);

@@ -208,3 +208,37 @@ test('an older deletion (expiry only) hides the same stay but not one whose depa
   assert.equal(reconcileNkerp([nkerp('6', '2026-11-22T11:00:00', '2026-11-25T19:00:00')], now).changed, 1);
   assert.equal(guests().length, 1);
 }));
+
+test('rooms changed by date in the app survive a pull, reach the sync, and count as uploaded only when NKERP has every night', () => withStore(localStore, async () => {
+  reset();
+  const at = Date.now();
+  const on = (n: number) => new Date(at + n * 86_400_000).toISOString().slice(0, 10);
+  const source = nkerp('1', `${on(2)}T11:00:00`, `${on(7)}T19:00:00`, '101');
+  reconcileNkerp([source], at);
+  const [saved] = guests();
+  const roomPeriods = [{ from: on(2), building: 'Burhani', roomNumber: '101' }, { from: on(4), building: 'Saifee', roomNumber: '205' }];
+  assert.equal((await call('/api/changes', { collection: 'reservations', changes: [{ id: saved.id, before: saved, after: { roomPeriods } }] })).status, 200);
+  reconcileNkerp([source], at);
+  assert.deepEqual([guests()[0].roomPeriods, guests()[0].roomNumber, guests()[0].isUploadedToPortal], [roomPeriods, '101', false]);
+  assert.equal(reconcileNkerp([{ ...source, roomPeriods }], at).changed, 1);
+  assert.equal(guests()[0].isUploadedToPortal, true);
+  const dated = guests()[0];
+  assert.equal((await call('/api/changes', { collection: 'reservations', changes: [{ id: dated.id, before: dated, after: { roomNumber: '110' } }] })).status, 200);
+  assert.deepEqual([guests()[0].roomPeriods, guests()[0].roomNumber], [undefined, '110']);
+  // The day of the change makes the new room the stay's current one without anyone editing it.
+  write('reservations', [{ ...guests()[0], roomPeriods: [{ ...roomPeriods[0], from: on(-3) }, { ...roomPeriods[1], from: on(-1) }], arrivalDate: on(-3) }]);
+  assert.deepEqual([guests()[0].building, guests()[0].roomNumber], ['Saifee', '205']);
+}));
+
+test('a room change NKERP reports is imported night by night, keeping rooms from before the nights it lists', () => withStore(localStore, () => {
+  reset();
+  const base = nkerp('1', '2026-11-14T11:00:00', '2026-11-26T19:00:00', '101');
+  const room = (from: string, roomNumber: string) => ({ from, building: 'Burhani', roomNumber });
+  reconcileNkerp([{ ...base, roomPeriods: [room('2026-11-14', '101')] }], now);
+  assert.equal(guests()[0].roomPeriods, undefined);
+  // Three days on NKERP lists only nights from the 17th, all in the new room.
+  const later = { ...base, roomNumber: '205', roomPeriods: [room('2026-11-17', '205')] };
+  assert.equal(reconcileNkerp([later], now).changed, 1);
+  assert.deepEqual(guests()[0].roomPeriods, [room('2026-11-14', '101'), room('2026-11-17', '205')]);
+  assert.equal(reconcileNkerp([later], now).changed, 0);
+}));

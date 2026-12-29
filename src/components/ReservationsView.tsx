@@ -58,10 +58,12 @@ import {
   modalFooter,
 } from './ui';
 import { SwitchRoomTarget } from './SwitchRoomModal';
+import { roomsText, stayRooms } from '../services/roomPeriods';
 import {
   getVacantRoomsForDuration,
   checkRoomAllotmentAvailability,
   normalizeBuildingName,
+  faizHeading,
   getDistinctBuildings,
   getRoomBedCount,
 } from '../services/storage';
@@ -81,7 +83,7 @@ import { TravelDetails, stayDay, travelLegsOn } from './TravelDetails';
 const baghdadDay = () => new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
 /** "3 Dec – 6 Dec · Burhani 203" for each other record of the same ITS. */
 const describeOtherStays = (others: Reservation[]) => others.map((o) =>
-  `${stayDay(o.arrivalDate)} – ${stayDay(o.departureDate)}${o.roomNumber ? ` · ${o.building} ${o.roomNumber}` : o.building ? ` · ${o.building}` : ' · no room'}${o.tourRefNo ? ` · ${String(o.tourRefNo).replace(/^NKERP\/TOUR\//i, '')}` : ''}`).join('\n');
+  `${stayDay(o.arrivalDate)} – ${stayDay(o.departureDate)}${roomsText(o) ? ` · ${roomsText(o)}` : o.building ? ` · ${o.building}` : ' · no room'}${o.tourRefNo ? ` · ${String(o.tourRefNo).replace(/^NKERP\/TOUR\//i, '')}` : ''}`).join('\n');
 
 const OtherStays: React.FC<{ others?: Reservation[] }> = ({ others }) => others?.length ? (
   <span className={`${chip('neutral')} shrink-0 cursor-help tabular-nums`}
@@ -496,7 +498,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
           (res.officeName && res.officeName.toLowerCase().includes(query)) ||
           (res.idara && res.idara.toLowerCase().includes(query)) ||
           (res.groupLeadName && res.groupLeadName.toLowerCase().includes(query)) ||
-          (res.roomNumber && res.roomNumber.toLowerCase().includes(query));
+          roomsText(res).toLowerCase().includes(query);
         if (!matchSearch) return false;
       }
 
@@ -509,7 +511,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
       if (buildingFilter !== 'ALL') {
         if (buildingFilter === 'Unallotted') {
           if (res.roomNumber && res.roomNumber.trim() !== '') return false;
-        } else if (normalizeBuildingName(res.building).toLowerCase() !== buildingFilter.toLowerCase()) {
+        } else if (!stayRooms(res).some((p) => normalizeBuildingName(p.building).toLowerCase() === buildingFilter.toLowerCase())) {
           return false;
         }
       }
@@ -880,6 +882,12 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
   const handleFieldChange = (id: string, field: keyof Reservation, value: any) => {
     const target = reservations.find((r) => r.id === id);
     if (!target) return;
+
+    // Rooms by date are changed in the Change room window, never overwritten from a cell.
+    if ((field === 'building' || field === 'roomNumber') && stayRooms(target).length > 1 && onOpenSwitchRoomModal) {
+      onOpenSwitchRoomModal({ reservations: [target], initialScope: 'single' });
+      return;
+    }
 
     // Intercept arrival/departure date & time changes
     if (
@@ -1362,41 +1370,29 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                   });
                 }}
                 className={`${btnSm.secondary} max-md:h-10`}
-                title={`Download the official PDF for arrival date ${arrivalDateFilter} (${buildingFilter === 'ALL' ? 'both hotels, joined' : `${buildingFilter} Hotel`})`}
+                title={`Download the official PDF for arrival date ${arrivalDateFilter} (${buildingFilter === 'ALL' ? 'every building, joined' : faizHeading(buildingFilter)})`}
               >
                 <Download className="w-4 h-4 text-stone-500" />
                 {buildingFilter === 'ALL' ? 'Download PDF' : `Download ${buildingFilter} PDF`}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  generateAdministrativePdf(reservations, rooms, {
-                    reportType: 'all_reservations',
-                    arrivalDateFilter,
-                    buildingFilter: 'Saifee',
-                    includeSignatures: true,
-                  });
-                }}
-                className={`${btnSm.ghost} max-md:h-10`}
-                title={`Download a separate Saifee Hotel PDF for arrival date ${arrivalDateFilter}`}
-              >
-                Saifee only
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  generateAdministrativePdf(reservations, rooms, {
-                    reportType: 'all_reservations',
-                    arrivalDateFilter,
-                    buildingFilter: 'Burhani',
-                    includeSignatures: true,
-                  });
-                }}
-                className={`${btnSm.ghost} max-md:h-10`}
-                title={`Download a separate Burhani Hotel PDF for arrival date ${arrivalDateFilter}`}
-              >
-                Burhani only
-              </button>
+              {distinctBuildings.map((bldg) => (
+                <button
+                  key={bldg}
+                  type="button"
+                  onClick={() => {
+                    generateAdministrativePdf(reservations, rooms, {
+                      reportType: 'all_reservations',
+                      arrivalDateFilter,
+                      buildingFilter: bldg,
+                      includeSignatures: true,
+                    });
+                  }}
+                  className={`${btnSm.ghost} max-md:h-10`}
+                  title={`Download a separate ${faizHeading(bldg)} PDF for arrival date ${arrivalDateFilter}`}
+                >
+                  {bldg} only
+                </button>
+              ))}
             </div>
           </div>
         )}
@@ -1789,7 +1785,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                       {isAllotted ? (
                         <span className={chip('ok')}>
                           <Check className="w-3.5 h-3.5" />
-                          {res.building} {res.roomNumber}
+                          {roomsText(res)}
                         </span>
                       ) : (
                         <span className={chip('wait')}>Needs room</span>
@@ -1857,7 +1853,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                           className={`${btn.secondary} flex-1`}
                         >
                           <ArrowRightLeft className="w-4 h-4 text-stone-500" />
-                          Switch room
+                          Change room
                         </button>
                       )}
 
@@ -2299,8 +2295,8 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                                     type="button"
                                     onClick={() => onOpenSwitchRoomModal({ reservations: [res], initialScope: 'single' })}
                                     className={`${iconRing} h-8 w-8`}
-                                    title="Switch or swap with another room"
-                                    aria-label="Switch room"
+                                    title="Change room, for the whole stay or from a date"
+                                    aria-label="Change room"
                                   >
                                     <ArrowRightLeft className="w-4 h-4" />
                                   </button>
@@ -2344,6 +2340,9 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                               </button>
                             )}
                           </div>
+                          {stayRooms(res).length > 1 && (
+                            <div className="px-1.5 pb-1 text-xs leading-snug text-stone-600 tabular-nums">{roomsText(res)}</div>
+                          )}
                         </td>
 
                         {/* 9. Gender */}

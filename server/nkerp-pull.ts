@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { normalizeBuildingName, normalizeRoomNumber } from '../src/services/storage.js';
 import type { Reservation } from '../src/types/index.js';
+import { roomOn, sameRoom, stayRooms, withRoomOn } from '../src/services/roomPeriods.js';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../src/services/stayTimes.js';
 import { nkerpLogin } from './nkerp-sync/credentials.js';
 import { NkerpClient } from './nkerp-sync/nkerpClient.js';
 import { NkerpEmailClient } from './nkerp-sync/emails.js';
 import { peopleOnTour } from './nkerp-sync/planner.js';
 import { addDays, cleanIts, day, NAME_KEY, norm, parseArrival, personKey, todayIn } from './nkerp-sync/util.js';
-import type { NkRecord } from './nkerp-sync/types.js';
+import type { Night, NkRecord } from './nkerp-sync/types.js';
 import { expiry, guests, identityHash, read, removals, removalUntil, rooms, stayDates, stayKey, write, transaction, prune, type Removal } from './accommodation-store.js';
 import { photoStore, prunePhotos } from './nkerp-photos.js';
 import { prioritizeTravel, readTravel, reconcileTravel, travelEndpoints, travelRequests } from './nkerp-travel.js';
@@ -55,6 +56,17 @@ function mapStay(a: NkRecord, start: unknown, end: unknown, nkRoom?: {building:s
     isUploadedToPortal: Boolean(nkRoom), moneyGiven: 'No', paxCount: 1,
     createdAt: '', updatedAt: '',
   };
+}
+
+/** NKERP's rooms night by night, as one entry per room: only the first night of each. */
+const nkerpRooms = (nights: Night[]) => nights
+  .filter((n, i) => !i || n.building !== nights[i-1].building || n.room !== nights[i-1].room)
+  .map(n => ({ from: n.day, building: normalizeBuildingName(n.building), roomNumber: normalizeRoomNumber(n.room) }));
+
+/** NKERP has the app's room on every night from today on. */
+function uploaded(stay: Reservation, source: Reservation, today: string) {
+  const days = [today, ...[...stayRooms(stay), ...stayRooms(source)].map(p => p.from).filter(d => d > today)];
+  return days.every(d => source.roomNumber && sameRoom(roomOn(stay, d), roomOn(source, d)));
 }
 
 const dateFields = ['arrivalDate','arrivalTime','rawArrivalStr','arrivalDateTime',
@@ -114,6 +126,7 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
     const inventory = rooms();
     const byTourGuest = (r: Reservation) => JSON.stringify([norm(r.tourRefNo), personKey(r.itsId, r.applicantName)]);
     const stamp = new Date(now).toISOString();
+    const today = todayIn('Asia/Baghdad', new Date(now));
     const hidden: HiddenStay[] = [];
     const live: StoredReservation[] = [];
     for (const source of incoming) {
@@ -194,13 +207,22 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
         }
         const canFollowNkerp = previous.allocationObservedOnly || previous.id.startsWith('nkerp-') ||
           (!previous.roomNumber && !history.has(person));
-        if (canFollowNkerp && !localFields?.includes('roomNumber') && !localFields?.includes('building')) {
+        if (canFollowNkerp && !localFields?.some(f => ['roomNumber','building','roomPeriods'].includes(f))) {
           merged.building = source.building;
           merged.roomNumber = source.roomNumber;
+          // NKERP is asked for the last few nights only: rooms from before those are kept as last seen.
+          const reported = source.roomPeriods;
+          const earlier = reported && reported[0].from <= today ? stayRooms(previous).filter(p => p.roomNumber && p.from < reported[0].from) : [];
+          merged.roomPeriods = reported && [...earlier.map(({from,building,roomNumber}) => ({from,building,roomNumber})), ...reported];
           merged.allocationObservedOnly = true;
         }
-        if (!localFields?.includes('isUploadedToPortal')) merged.isUploadedToPortal = Boolean(source.roomNumber && merged.roomNumber === source.roomNumber && merged.building === source.building);
+        if (!localFields?.includes('isUploadedToPortal')) merged.isUploadedToPortal = uploaded(merged, source, today);
       }
+      if (merged.allocationObservedOnly && stayRooms(merged).length === 1) {
+        const [{ building, roomNumber }] = stayRooms(merged);
+        Object.assign(merged, { building, roomNumber, roomPeriods: undefined });
+      }
+      Object.assign(merged, withRoomOn(merged, today));
       // Najaf check-in is 10:00 AM and check-out 8:00 AM, whatever time NKERP's plan carries, unless the
       // stay's time was changed in the app. nkerpDates below still records NKERP's own times.
       if (!merged.localFields?.includes('arrivalTime')) merged.arrivalTime = SUBVENUE_ARRIVAL_TIME;
@@ -283,9 +305,10 @@ export async function collectNkerp(client: Pick<NkerpClient,'pending'|'currentFo
         if (!nights.length) continue;
         const night = nights.find(n => n.day >= today) || nights[nights.length-1];
         const item = mapStay({...base, ...night.entry},plan.StartDateTimeZone,plan.EndDateTimeZone,night);
+        item.roomPeriods = nkerpRooms(nights);
         const key = stayKey(item);
         const previous = result.get(key);
-        result.set(key, previous ? {...item, ...previous, building:item.building, roomNumber:item.roomNumber,
+        result.set(key, previous ? {...item, ...previous, building:item.building, roomNumber:item.roomNumber, roomPeriods:item.roomPeriods,
           nkerpBaseline:item.nkerpBaseline, isUploadedToPortal:true} : item);
       }
       for (const applicant of tour.ApplicantList || []) {

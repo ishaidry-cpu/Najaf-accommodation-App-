@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { Reservation, DEFAULT_ZAEREEN_CATEGORIES } from '../types';
 import { departurePoint } from './stayTimes';
+import { stayRooms } from './roomPeriods';
 import { isStarred, starRemarks } from '../utils/idara';
 import { 
   extractCleanTime, 
@@ -925,9 +926,12 @@ export function convertRowsToReservations(
 
 export function roomAllocationWorkbook(reservations: Reservation[], rooms: import('../types').Room[]) {
   const book = XLSX.utils.book_new();
-  const assigned = reservations.filter(r => r.building && r.roomNumber).map(r => ({
-    'Building': r.building,
-    'Room Allottment': r.roomNumber,
+  // A stay that changes room has a line per room, each with the nights it is for.
+  const assigned = reservations.flatMap(r => stayRooms(r).filter(p => p.building && p.roomNumber).map(p => ({
+    'Building': p.building,
+    'Room Allottment': p.roomNumber,
+    'Room From': p.from,
+    'Room To': p.to,
     'ITS': r.itsId,
     'Name': r.applicantName,
     'Family': r.family,
@@ -943,7 +947,7 @@ export function roomAllocationWorkbook(reservations: Reservation[], rooms: impor
     'Main Portal': r.isUploadedToPortal ? 'Uploaded' : 'Pending',
     'Request Slip No.': r.requestSlipNo || '',
     'Pax Count': r.paxCount ?? r.pax ?? 1,
-  }));
+  })));
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(assigned), 'Room Allocation');
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rooms.map(r => ({
     Building:r.building, 'Room Number':r.roomNumber, Floor:r.floor, 'Floor Label':r.floorLabel || '', Beds:r.beds || r.capacity,

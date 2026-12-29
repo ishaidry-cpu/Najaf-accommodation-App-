@@ -2,6 +2,7 @@ import type { Reservation, Room } from '../types';
 import { normalizeDate } from './excelService';
 import { getCanonicalRoomKey, getDistinctBuildings, normalizeBuildingName, normalizeRoomNumber } from './storage';
 import { getReservationEffectivePax } from '../utils/turnoverTiming';
+import { byRoom } from './roomPeriods';
 import { departurePoint } from './stayTimes';
 
 /**
@@ -207,18 +208,18 @@ export function buildRoomAllocationReport(
   const scope: AllocationScope = options.scope || 'on_date';
   const filter = options.building && options.building !== 'ALL' ? normalizeBuildingName(options.building) : 'ALL';
   const safeRooms = Array.isArray(rooms) ? rooms.filter(Boolean) : [];
-  const safeReservations = Array.isArray(reservations) ? reservations.filter(Boolean) : [];
+  const safeReservations = byRoom(Array.isArray(reservations) ? reservations.filter(Boolean) : []);
 
   // Allocations by room, keeping only the stays the scope asks for.
-  const byRoom = new Map<string, Reservation[]>();
+  const atRoom = new Map<string, Reservation[]>();
   for (const r of safeReservations) {
     const key = getCanonicalRoomKey(r.building, r.roomNumber);
     if (!key) continue;
     const keep = scope === 'on_date' ? isStayingOn(r, date) : isCurrentOrUpcoming(r, date);
     if (!keep) continue;
-    const list = byRoom.get(key);
+    const list = atRoom.get(key);
     if (list) list.push(r);
-    else byRoom.set(key, [r]);
+    else atRoom.set(key, [r]);
   }
 
   const buildingNames = reportBuildings(safeRooms, safeReservations)
@@ -246,7 +247,7 @@ export function buildRoomAllocationReport(
       const key = getCanonicalRoomKey(room.building, room.roomNumber);
       if (!key || seenKeys.has(key)) continue;
       seenKeys.add(key);
-      const occupants = sortOccupants((byRoom.get(key) || []).map((r) => toOccupant(r, date)));
+      const occupants = sortOccupants((atRoom.get(key) || []).map((r) => toOccupant(r, date)));
       const pax = occupants.filter((o) => o.onDate).reduce((n, o) => n + o.pax, 0);
       const capacity = Number(room.capacity || room.pax || 0) || 0;
       const blocked = room.status === 'blocked';
@@ -275,7 +276,7 @@ export function buildRoomAllocationReport(
     }
 
     // Allocations to a room number the inventory does not have: listed, never dropped.
-    const strays = Array.from(byRoom.entries())
+    const strays = Array.from(atRoom.entries())
       .filter(([key]) => key.startsWith(`${lower}::`) && !seenKeys.has(key))
       .sort(([a], [b]) => compareRoomNumbers(a, b));
     for (const [, list] of strays) {

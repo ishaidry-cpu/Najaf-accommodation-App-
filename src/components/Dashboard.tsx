@@ -25,6 +25,7 @@ import {
 import type { PullStatus } from '../services/api';
 import { Reservation, Room, UserRole } from '../types';
 import {
+  leavesOn,
   getRoomBookingsOnDate,
   countEffectivePax,
   getVacantRoomsForDuration,
@@ -34,6 +35,7 @@ import {
 import { RoomTimelineView } from './RoomTimelineView';
 import { SpecialGuestModal, SpecialGuestScope } from './SpecialGuestModal';
 import type { SwitchRoomTarget } from './SwitchRoomModal';
+import { byRoom, nightsText, roomsText, stayRooms, withRoomOn } from '../services/roomPeriods';
 import { BuildingBoard, type BoardFilter, formatDay, HATCH } from './BuildingBoard';
 import { TravelDetails } from './TravelDetails';
 import { RoomDepartures, formatStay, formatTime, shortTour, sortByDeparture } from './RoomDepartures';
@@ -296,6 +298,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
         toBuilding?: string;
         changedAt: string;
         reason?: string;
+        nightsFrom?: string;
+        nightsTo?: string;
       }[];
     }>();
 
@@ -361,6 +365,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
             toBuilding: ch.toBuilding,
             changedAt: ch.changedAt,
             reason: ch.reason,
+            nightsFrom: ch.nightsFrom,
+            nightsTo: ch.nightsTo,
           });
         });
       }
@@ -567,9 +573,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }
 
       const occupants = getRoomBookingsOnDate(room, selectedDate, reservations);
-      // Today, zaereen whose departure time has passed no longer take a place; the room's leaving and turnover
-      // marks still count them, as they left today.
-      const departed = selectedDate === todayStr ? occupants.filter((r) => hasLeft(r, selectedDate, now)) : [];
+      // Places are counted for the night. Today, zaereen keep theirs until their departure time has passed; on any
+      // other day the room of those leaving (or changing room) is free. The leaving and turnover marks still count them.
+      const departed = occupants.filter((r) => (selectedDate === todayStr ? hasLeft(r, selectedDate, now) : leavesOn(r, selectedDate)));
       const present = departed.length ? occupants.filter((r) => !departed.includes(r)) : occupants;
       const currentOccupancy = countEffectivePax(present);
       const baseCapacity = room.capacity || room.pax || 2;
@@ -617,7 +623,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   useEffect(() => {
     if (selectedDate !== todayStr) return;
     const nextHour = Math.floor(now / 3_600_000) * 3_600_000 + 3_600_000;
-    const nextDeparture = reservations.reduce((soonest, r) => {
+    const nextDeparture = byRoom(reservations).reduce((soonest, r) => {
       if (!r.roomNumber || (r.departureDate || '').slice(0, 10) !== selectedDate) return soonest;
       const t = departureMoment(r);
       return t > now && t < soonest ? t : soonest;
@@ -671,6 +677,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const arrivalsOnDate = useMemo(() => {
     return reservations
       .filter((r) => (r.arrivalDate || r.arrivalDateTime || '').slice(0, 10) === selectedDate)
+      .map((r) => withRoomOn(r, selectedDate))
       .sort((a, b) => {
         const tourA = (a.tourRefNo || a.tourId || '').trim();
         const tourB = (b.tourRefNo || b.tourId || '').trim();
@@ -686,6 +693,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const departuresOnDate = useMemo(() => {
     return reservations
       .filter((r) => (r.departureDate || r.departureDateTime || '').slice(0, 10) === selectedDate)
+      .map((r) => withRoomOn(r, selectedDate))
       .sort((a, b) => {
         const tourA = (a.tourRefNo || a.tourId || '').trim();
         const tourB = (b.tourRefNo || b.tourId || '').trim();
@@ -832,7 +840,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
                     {res.roomNumber ? (
                       <span className="shrink-0 text-right text-[13px] font-bold text-stone-950 tabular-nums">
-                        {res.building} {res.roomNumber}
+                        {roomsText(res)}
                       </span>
                     ) : (
                       <span className={`${chip('wait')} shrink-0`}>Needs a room</span>
@@ -853,7 +861,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     {res.roomNumber && onOpenSwitchRoomModal ? (
                       <button type="button" onClick={() => onOpenSwitchRoomModal({ reservations: [res] })} className={btn.primary}>
                         <ArrowRightLeft className="w-4 h-4" />
-                        Switch room
+                        Change room
                       </button>
                     ) : (
                       onOpenQuickAllotModal && (
@@ -1087,7 +1095,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       <section aria-label="Tours and families" className={`${card} p-4 sm:p-6 @container`}>
         <SectionHeader
           title="Tours and families"
-          description={readOnly ? 'Find a tour by ID, office or date to see its families, rooms and dates.' : 'Find a tour by ID, office or date, then allot or switch rooms for a whole family at once.'}
+          description={readOnly ? 'Find a tour by ID, office or date to see its families, rooms and dates.' : 'Find a tour by ID, office or date, then allot or change rooms for a whole family at once.'}
           actions={
             <>
               {tourSummaries.length > 0 && (
@@ -1279,6 +1287,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 <span className="font-semibold text-stone-950">
                                   Room {ch.toRoom} ({ch.toBuilding || 'Hotel'})
                                 </span>
+                                {ch.nightsFrom && ch.nightsTo && <span className="text-stone-600">{nightsText({ from: ch.nightsFrom, to: ch.nightsTo })}</span>}
                               </div>
                               <div className="mt-0.5 flex items-baseline justify-between gap-2 text-xs text-stone-500">
                                 <span>{ch.reason || 'Room reallocated'}</span>
@@ -1387,7 +1396,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                         {famItem.isFullyAllotted ? (
                           <span className={chip('ok')}>
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Room {famItem.commonRoom} · {famItem.commonBuilding}
+                            {firstMember && stayRooms(firstMember).length > 1 ? roomsText(firstMember) : `Room ${famItem.commonRoom} · ${famItem.commonBuilding}`}
                           </span>
                         ) : famItem.allottedCount > 0 ? (
                           <span className={chip('wait')}>
@@ -1408,6 +1417,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     <span className="font-semibold text-stone-950">
                                       Room {ch.toRoom} ({ch.toBuilding || 'Hotel'})
                                     </span>
+                                    {ch.nightsFrom && ch.nightsTo && <span className="text-stone-600">{nightsText({ from: ch.nightsFrom, to: ch.nightsTo })}</span>}
                                   </div>
                                   <div className="mt-0.5 text-xs text-stone-500 tabular-nums">{formatWhen(ch.changedAt)}</div>
                                 </div>
@@ -1580,10 +1590,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                               })
                             }
                             className={`${btnSm.secondary} ${touch}`}
-                            title="Switch or swap room for this family"
+                            title="Change or swap room for this family"
                           >
                             <ArrowRightLeft className="w-4 h-4 text-stone-500" />
-                            Switch room
+                            Change room
                           </button>
                         )}
 
@@ -1690,6 +1700,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                   <div className="mt-0.5 text-xs text-stone-500 tabular-nums">
                                     Age {m.age} · {m.gender} · {formatStay(m.arrivalDate, m.arrivalTime)} → {formatStay(m.departureDate, departurePoint(m))}
                                   </div>
+                                  {stayRooms(m).length > 1 && <div className="mt-0.5 text-xs font-semibold text-stone-900 tabular-nums">{roomsText(m)}</div>}
                                   {starRemarks(m) && (
                                     <button
                                       type="button"
@@ -1709,7 +1720,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
                               {readOnly ? (
                                 <span className="shrink-0 text-[13px] font-semibold text-stone-950 tabular-nums">
-                                  {m.roomNumber ? `${m.building || ''} ${m.roomNumber}`.trim() : 'No room yet'}
+                                  {roomsText(m) || 'No room yet'}
                                 </span>
                               ) : (
                               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1775,10 +1786,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                       })
                                     }
                                     className={`${btnSm.secondary} ${touch}`}
-                                    title={`Switch room for ${m.applicantName}`}
+                                    title={`Change room for ${m.applicantName}`}
                                   >
                                     <ArrowRightLeft className="w-4 h-4 text-stone-500" />
-                                    Switch
+                                    Change
                                   </button>
                                 )}
 
@@ -1848,11 +1859,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
         rooms={rooms}
         reservations={reservations}
         onAllotRoom={onAllotRoom}
-        onBatchAllotFamily={onBatchAllotFamily}
         onAddReservation={onAddReservation}
         userRole={userRole}
         onOpenReceptionSlip={onOpenReceptionSlip}
-        onOpenQuickAllotModal={onOpenQuickAllotModal}
+        onOpenSwitchRoomModal={onOpenSwitchRoomModal}
         onOpenAddBuildingRooms={onOpenAddBuildingRooms}
         onRefreshLiveComputerData={onRefreshLiveComputerData}
       />
@@ -1886,7 +1896,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <span className="min-w-0 truncate text-sm font-medium text-stone-950">{res.applicantName}</span>
                     {res.roomNumber ? (
                       <span className="shrink-0 text-[13px] font-bold text-stone-950 tabular-nums">
-                        {res.building} {res.roomNumber}
+                        {roomsText(res)}
                       </span>
                     ) : (
                       <span className={`${chip('wait')} shrink-0`}>Needs a room</span>
@@ -2051,7 +2061,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                             className={`${btnSm.secondary} ${touch}`}
                           >
                             <ArrowRightLeft className="w-4 h-4 text-stone-500" />
-                            Switch or swap room
+                            Change or swap room
                           </button>
                         )}
                       </div>
@@ -2083,7 +2093,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 <div className="min-w-0">
                                   <dt className="flex items-center gap-1.5 text-xs text-stone-500">
                                     Departure
-                                    {state.departed.includes(booking) ? (
+                                    {isToday && state.departed.includes(booking) ? (
                                       <span className={chip('neutral')}>Left the room {formatStay(new Date(departureMoment(booking)).toLocaleDateString('en-CA', { timeZone: 'Asia/Baghdad' }), new Date(departureMoment(booking)).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Baghdad' }))}</span>
                                     ) : (booking.departureDate || '').slice(0, 10) === selectedDate && (
                                       <span className={chip('wait')}>Leaving {isToday ? 'today' : 'this day'}</span>
@@ -2109,10 +2119,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     })
                                   }
                                   className={`${btnSm.secondary} ${touch}`}
-                                  title="Switch room for this zair"
+                                  title="Change room for this zair"
                                 >
                                   <ArrowRightLeft className="w-4 h-4 text-stone-500" />
-                                  Switch
+                                  Change
                                 </button>
                               )}
                               {onDeleteReservation && (
@@ -2294,7 +2304,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   )}
 
                   <p className="text-[13px] leading-relaxed text-stone-500">
-                    An allotted room is reserved for the whole stay, from arrival to departure. A room cannot be double-booked for overlapping dates.
+                    An allotted room is reserved every night from arrival to departure, or until the zair changes room. A room cannot be double-booked for overlapping dates.
                   </p>
                 </div>
 

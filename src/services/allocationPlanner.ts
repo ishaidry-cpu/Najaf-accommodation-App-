@@ -26,6 +26,7 @@
 import type { Reservation, Room } from '../types';
 import { checkTurnoverTimingConflict, getReservationEffectivePax, isInfant } from '../utils/turnoverTiming';
 import { roomLeaveTime } from './stayTimes';
+import { byRoom } from './roomPeriods';
 import { type FamilyGroup, familyGroups, groupOf } from '../utils/familyGroups';
 import { isStarred, starRemarks } from '../utils/idara';
 import {
@@ -561,7 +562,7 @@ class Occupancy {
   static fromReservations(reservations: Reservation[], rooms: Room[], groups: Map<string, FamilyGroup>) {
     const occ = new Occupancy();
     const known = new Set(rooms.map((r) => roomKey(r.building, r.roomNumber)));
-    for (const r of reservations) {
+    for (const r of byRoom(reservations)) {
       if (!String(r.roomNumber || '').trim()) continue;
       const key = roomKey(r.building, r.roomNumber);
       if (!known.has(key)) continue;
@@ -911,7 +912,7 @@ function evaluate(unit: PlanUnit, room: Room, ctx: Context, mode: Mode = 'auto')
 function footprintFrom(reservations: Reservation[], rooms: Room[]) {
   const byKey = new Map(rooms.map((r) => [roomKey(r.building, r.roomNumber), r]));
   const fp = new Map<string, TourFootprint>();
-  for (const r of reservations) {
+  for (const r of byRoom(reservations)) {
     if (!r.roomNumber) continue;
     const room = byKey.get(roomKey(r.building, r.roomNumber));
     if (room) addFootprint(fp, lower(r.tourRefNo), room);
@@ -1457,7 +1458,7 @@ export function planEmptyBeds(plan: AllocationPlan, rooms: Room[], reservations:
   for (const [k, list] of stays) {
     const room = byKey.get(k);
     if (!room) continue;
-    const saved = reservations.filter((r) => !inPlan.has(r.id) && r.roomNumber && roomKey(r.building, r.roomNumber) === k);
+    const saved = byRoom(reservations).filter((r) => !inPlan.has(r.id) && r.roomNumber && roomKey(r.building, r.roomNumber) === k);
     // Count each arrival night once: the planned family's first night in the room.
     for (const night of new Set(list.map((x) => x.start))) {
       const planned = list.filter((x) => covers(x.start, x.end, night)).reduce((sum, x) => sum + x.pax, 0);
@@ -1491,7 +1492,7 @@ export function nightlyLoad(plan: AllocationPlan, reservations: Reservation[], r
   const out: { date: string; saved: number; planned: number; waiting: number; beds: number }[] = [];
   for (let d = from; d <= to && out.length < 62; d = addDays(d, 1)) {
     let saved = 0;
-    for (const r of reservations) {
+    for (const r of byRoom(reservations)) {
       if (inPlan.has(r.id) || !r.roomNumber || !known.has(roomKey(r.building, r.roomNumber))) continue;
       if (covers(day(r.arrivalDate), day(r.departureDate) || day(r.arrivalDate), d)) saved += getReservationEffectivePax(r);
     }

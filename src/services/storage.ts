@@ -11,6 +11,7 @@ import {
 } from '../utils/turnoverTiming';
 import { normalizeDate } from './excelService';
 import { roomLeaveTime } from './stayTimes';
+import { byRoom } from './roomPeriods';
 
 export { isInfant, getReservationEffectivePax, countEffectivePax };
 
@@ -63,6 +64,10 @@ export function normalizeBuildingName(building?: string): string {
   if (lower === 'badri' || lower === 'badri hotel' || lower === 'badri manzil') {
     return 'Badri';
   }
+  // One building, two spellings: NKERP and the inventory write Mohammedi.
+  if (/^m[ou]ham+[ae]di( hotel)?$/.test(lower)) {
+    return 'Mohammedi';
+  }
   if (
     lower === 'qasr nobola' ||
     lower === 'qasr-e-nobola' ||
@@ -78,6 +83,23 @@ export function normalizeBuildingName(building?: string): string {
     cleaned = cleaned.replace(/\s+hotel$/i, '').trim();
   }
   return cleaned;
+}
+
+/** A building's heading on slips and reports: `Burhani Faiz`, `Saifee Faiz`, `Mohammadi Faiz`, `Badri Faiz`. */
+export function faizHeading(building?: string): string {
+  const name = normalizeBuildingName(building);
+  // NKERP and the inventory spell it Mohammedi; the slips use the office's spelling.
+  return name ? `${name === 'Mohammedi' ? 'Mohammadi' : name} Faiz` : '';
+}
+
+/**
+ * The buildings a slip has a section for: Burhani, Saifee, Mohammadi and Badri, then any other building that has
+ * rooms or zaereen, so nobody with a room is ever listed as unallotted.
+ */
+export function slipBuildings(rooms: Room[], reservations: Pick<Reservation, 'building' | 'roomNumber'>[] = []): string[] {
+  const known = [...rooms, ...reservations].filter((x) => x?.roomNumber).map((x) => normalizeBuildingName(x.building)).filter(Boolean);
+  const seen = new Set<string>();
+  return ['Burhani', 'Saifee', 'Mohammedi', 'Badri', ...known].filter((b) => !seen.has(b.toLowerCase()) && !!seen.add(b.toLowerCase()));
 }
 
 /**
@@ -755,7 +777,8 @@ export function mergeRoomsIntoInventory(existing: Room[], incoming: Room[]): Roo
 }
 
 /**
- * Checks all reservations occupying a room on a specific calendar date (YYYY-MM-DD)
+ * Everyone in a room at some point of a calendar date (YYYY-MM-DD), including those who leave it that day.
+ * A stay that changes room counts in each room for its own dates (see byRoom).
  */
 export function getRoomBookingsOnDate(
   room: Room,
@@ -766,7 +789,7 @@ export function getRoomBookingsOnDate(
   const rBldg = (room.building || '').trim().toLowerCase();
   const rNum = (room.roomNumber || '').trim().toLowerCase();
 
-  return reservations.filter(
+  return byRoom(reservations).filter(
     (res) =>
       (res.building || '').trim().toLowerCase() === rBldg &&
       (res.roomNumber || '').trim().toLowerCase() === rNum &&
@@ -774,6 +797,17 @@ export function getRoomBookingsOnDate(
       (res.arrivalDate || '').slice(0, 10) <= targetDate &&
       (res.departureDate || '').slice(0, 10) >= targetDate
   );
+}
+
+/** Leaves the room on `date` without staying that night: the room is free again for the night. */
+export const leavesOn = (r: Reservation, date: string) =>
+  (r.departureDate || '').slice(0, 10) === date && (r.arrivalDate || '').slice(0, 10) < date;
+
+/** The most people a room holds on any one night from `from` on, among `occupants` (their nights may not overlap). */
+export function peakPax(occupants: Reservation[], from: string): number {
+  const start = (r: Reservation) => { const a = (r.arrivalDate || '').slice(0, 10); return a > from ? a : from; };
+  return Math.max(0, ...occupants.map(start).map((night) => countEffectivePax(occupants.filter((r) => start(r) <= night && !leavesOn(r, night) &&
+    (r.departureDate || r.arrivalDate || '').slice(0, 10) >= night))));
 }
 
 /**
@@ -817,7 +851,7 @@ export function getRoomOccupancyDetailOnDate(
 }
 
 /**
- * Get dynamic room status on a specific date: 'blocked' | 'occupied' | 'available'
+ * Get dynamic room status for the night of a date: 'blocked' | 'occupied' | 'available'
  */
 export function getRoomStatusOnDate(
   room: Room,
@@ -827,7 +861,7 @@ export function getRoomStatusOnDate(
   if (room.status === 'blocked') {
     return 'blocked';
   }
-  const occupants = getRoomBookingsOnDate(room, dateStr, reservations);
+  const occupants = getRoomBookingsOnDate(room, dateStr, reservations).filter((r) => !leavesOn(r, dateStr.slice(0, 10)));
   const currentOccupancy = countEffectivePax(occupants);
   const maxCapacity = getRoomMaxCapacity(room);
 
@@ -852,7 +886,7 @@ export function getRoomBookingsForDuration(
   const bNorm = String(building || '').trim().toLowerCase();
   const rNorm = String(roomNumber || '').trim().toLowerCase();
 
-  return reservations.filter((res) => {
+  return byRoom(reservations).filter((res) => {
     if (excludeReservationId && res.id === excludeReservationId) return false;
     const resB = String(res.building || '').trim().toLowerCase();
     const resR = String(res.roomNumber || '').trim().toLowerCase();
@@ -932,7 +966,7 @@ export function checkRoomAllotmentAvailability(
   const candidateArrDate = normalizeDate(arrivalDate) || (arrivalDate || '').slice(0, 10);
   const candidateDepDate = normalizeDate(departureDate) || (departureDate || '').slice(0, 10);
 
-  const roomReservations = reservations.filter((res) => {
+  const roomReservations = byRoom(reservations).filter((res) => {
     if (excludeReservationId && res.id === excludeReservationId) return false;
     const resB = String(res.building || '').trim().toLowerCase();
     const resR = String(res.roomNumber || '').trim().toLowerCase();
@@ -1000,7 +1034,8 @@ export function checkRoomAllotmentAvailability(
     excludeReservationId
   );
 
-  const currentOccupancy = countEffectivePax(overlappingReservations);
+  // Beds are counted night by night: two parties whose nights don't meet never add up.
+  const currentOccupancy = peakPax(overlappingReservations, candidateArrDate);
   const remainingSlots = Math.max(0, maxCapacity - currentOccupancy);
 
   // Check if max capacity is exceeded

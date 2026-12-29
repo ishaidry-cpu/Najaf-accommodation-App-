@@ -67,7 +67,7 @@ const RoomRows: React.FC<{ row: RoomAllocationRow }> = ({ row }) => {
   return (
     <>
       {row.occupants.map((o, i) => (
-        <tr key={o.id || i} className={`[&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top ${i === row.occupants.length - 1 ? '[&>td]:border-b [&>td]:border-stone-200' : ''}`}>
+        <tr key={`${o.id}-${i}`} className={`[&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top ${i === row.occupants.length - 1 ? '[&>td]:border-b [&>td]:border-stone-200' : ''}`}>
           {i === 0 && roomCells}
           <td className="min-w-[12rem]">
             <div className={`font-medium ${o.onDate ? 'text-stone-950' : 'text-stone-500'}`}>

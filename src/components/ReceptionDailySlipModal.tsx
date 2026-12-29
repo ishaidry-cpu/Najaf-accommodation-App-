@@ -38,7 +38,8 @@ import { btn, btnSm, fieldSm, fieldLabel, modalHeader, modalTitle, modalClose, D
 import { normalizeDate } from '../services/excelService';
 import { saveOrDownloadPdf, PdfDownloadResult } from '../services/pdfExport';
 import { parseTimeToMinutes, isInfant, countEffectivePax, getReservationEffectivePax } from '../utils/turnoverTiming';
-import { getStoredRooms, generateSaifeeBurhani114Rooms } from '../services/storage';
+import { faizHeading, getStoredRooms, generateSaifeeBurhani114Rooms, normalizeBuildingName, slipBuildings } from '../services/storage';
+import { byRoom, roomsText, shortDay, stayRooms, withRoomOn } from '../services/roomPeriods';
 import { SUBVENUE_ARRIVAL_TIME, departureMinutes, departurePoint, departurePoints } from '../services/stayTimes';
 import { AllocationScope, buildRoomAllocationReport, reportBuildings } from '../services/roomAllocationReport';
 import { downloadRoomAllocationExcel, downloadRoomAllocationPdf } from '../services/roomAllocationExport';
@@ -191,15 +192,12 @@ export function formatSafeDateLabel(dateStr?: string, options?: Intl.DateTimeFor
   return dateStr;
 }
 
-/**
- * Normalizes hotel building string to canonical 'Saifee' or 'Burhani'
- */
-export function normalizeHotelBuilding(b?: string): 'Saifee' | 'Burhani' | string {
-  if (!b) return '';
-  const s = b.trim().toLowerCase();
+/** A building's one name, however it was typed: Burhani, Saifee, Mohammedi, Badri, or the name of an added building. */
+export function normalizeHotelBuilding(b?: string): string {
+  const s = (b || '').trim().toLowerCase();
   if (s.includes('saifee')) return 'Saifee';
   if (s.includes('burhani')) return 'Burhani';
-  return b.trim();
+  return normalizeBuildingName(b);
 }
 
 export interface SimpleSlipEntry {
@@ -217,6 +215,8 @@ export interface SimpleSlipEntry {
     officeName?: string;
   }[];
   paxNamesDisplay: string;
+  /** The stay's other room, when it changes room: where they go after arriving here, or where they were before. */
+  roomNote: string;
   arrivalDate: string;
   departureDate: string;
   arrivalTime: string;
@@ -300,7 +300,7 @@ export function clubEntriesByTour(entries: SimpleSlipEntry[]): TourClubbedSlipGr
 /**
  * Builds simple, high-readability slip rows for Arrival Slip & Departure List:
  * Specific user requirements:
- * 1. Room No / building (separate buildings for Saifee & Burhani)
+ * 1. Room No / building, with a section for each building that has rooms (see slipBuildings)
  * 2. Tour ID
  * 3. Office Name (dedicated column)
  * 4. Clubbed Tour ID wise mentioning Office Names
@@ -314,24 +314,26 @@ export function buildSimpleSlipEntries(
   reservationsOnDate: Reservation[],
   allReservations: Reservation[] = [],
   selectedDate: string = '',
-  slipType: 'arrival' | 'departure' = 'arrival'
+  slipType: 'arrival' | 'departure' = 'arrival',
+  rooms: Room[] = []
 ): {
-  saifee: SimpleSlipEntry[];
-  burhani: SimpleSlipEntry[];
+  /** Burhani Faiz, Saifee Faiz, Mohammadi Faiz and Badri Faiz, then any added building. */
+  sections: { building: string; heading: string; entries: SimpleSlipEntry[]; tourGroups: TourClubbedSlipGroup[] }[];
+  /** Only zaereen without a room. */
   unallotted: SimpleSlipEntry[];
-  saifeeTourGroups: TourClubbedSlipGroup[];
-  burhaniTourGroups: TourClubbedSlipGroup[];
   unallottedTourGroups: TourClubbedSlipGroup[];
   totalRooms: number;
   totalPax: number;
   totalTurnovers: number;
 } {
   const roomMap = new Map<string, Reservation[]>();
+  const inRooms = byRoom(allReservations);
 
-  reservationsOnDate.forEach((r) => {
+  // An arrival is listed in its first room, a departure in its last one.
+  reservationsOnDate.map((r) => withRoomOn(r, selectedDate)).forEach((r) => {
     const bldg = normalizeHotelBuilding(r.building);
     const roomNum = (r.roomNumber || '').trim();
-    const key = roomNum ? `${bldg}_${roomNum.toLowerCase()}` : `unallotted_${(r.family || r.id).trim()}`;
+    const key = roomNum ? `${bldg}_${roomNum.toLowerCase()}` : `unallotted_${r.tourRefNo || ''}_${(r.family || r.id).trim()}`;
     if (!roomMap.has(key)) roomMap.set(key, []);
     roomMap.get(key)!.push(r);
   });
@@ -434,7 +436,7 @@ export function buildSimpleSlipEntries(
 
     if (normRoom && allReservations.length > 0 && selectedDate) {
       if (slipType === 'arrival') {
-        const matchingDep = allReservations.find((r) => {
+        const matchingDep = inRooms.find((r) => {
           const rBldg = normalizeHotelBuilding(r.building);
           const rRoom = (r.roomNumber || '').trim().toLowerCase();
           const rDep = normalizeDate(r.departureDate || r.departureDateTime || r.rawDepartureStr);
@@ -445,7 +447,7 @@ export function buildSimpleSlipEntries(
           turnoverNote = 'Turnover (Check-out & In)';
         }
       } else {
-        const matchingArr = allReservations.find((r) => {
+        const matchingArr = inRooms.find((r) => {
           const rBldg = normalizeHotelBuilding(r.building);
           const rRoom = (r.roomNumber || '').trim().toLowerCase();
           const rArr = normalizeDate(r.arrivalDate || r.arrivalDateTime || r.rawArrivalStr);
@@ -467,6 +469,14 @@ export function buildSimpleSlipEntries(
       familyNumberDisplay,
       paxPerFamily,
       paxNamesDisplay,
+      roomNote: Array.from(new Set(resList.map((r) => {
+        const stay = stayRooms(r);
+        if (stay.length < 2) return '';
+        const at = (x: { building: string; roomNumber: string }) => (x.roomNumber ? `${faizHeading(x.building)} ${x.roomNumber}` : 'no room');
+        return slipType === 'arrival'
+          ? `Then ${stay.slice(1).map((x) => `${at(x)} from ${shortDay(x.from)}`).join(', ')}`
+          : `Earlier ${stay.slice(0, -1).map((x) => `${at(x)} until ${shortDay(x.to)}`).join(', ')}`;
+      }).filter(Boolean))).join('; '),
       arrivalDate,
       departureDate,
       arrivalTime,
@@ -492,25 +502,19 @@ export function buildSimpleSlipEntries(
     return a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true });
   };
 
-  const saifee = allEntries.filter((e) => e.roomNumber && normalizeHotelBuilding(e.building) === 'Saifee').sort(sortTourThenRoomFn);
-  const burhani = allEntries.filter((e) => e.roomNumber && normalizeHotelBuilding(e.building) === 'Burhani').sort(sortTourThenRoomFn);
-  const unallotted = allEntries.filter((e) => !e.roomNumber || (normalizeHotelBuilding(e.building) !== 'Saifee' && normalizeHotelBuilding(e.building) !== 'Burhani')).sort(sortTourThenRoomFn);
-  const totalTurnovers = allEntries.filter((e) => e.isTurnover).length;
-
-  const saifeeTourGroups = clubEntriesByTour(saifee);
-  const burhaniTourGroups = clubEntriesByTour(burhani);
-  const unallottedTourGroups = clubEntriesByTour(unallotted);
+  const sections = slipBuildings(rooms, allEntries).map((building) => {
+    const entries = allEntries.filter((e) => e.roomNumber && e.building.toLowerCase() === building.toLowerCase()).sort(sortTourThenRoomFn);
+    return { building, heading: faizHeading(building), entries, tourGroups: clubEntriesByTour(entries) };
+  });
+  const unallotted = allEntries.filter((e) => !e.roomNumber).sort(sortTourThenRoomFn);
 
   return {
-    saifee,
-    burhani,
+    sections,
     unallotted,
-    saifeeTourGroups,
-    burhaniTourGroups,
-    unallottedTourGroups,
-    totalRooms: saifee.length + burhani.length,
+    unallottedTourGroups: clubEntriesByTour(unallotted),
+    totalRooms: allEntries.length - unallotted.length,
     totalPax: reservationsOnDate.length,
-    totalTurnovers,
+    totalTurnovers: allEntries.filter((e) => e.isTurnover).length,
   };
 }
 
@@ -553,6 +557,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   const onUpdateReservation = readOnly ? undefined : onUpdateReservationProp;
   const onBatchUpdateReservations = readOnly ? undefined : onBatchUpdateReservationsProp;
   const safeReservations = useMemo(() => (Array.isArray(reservations) ? reservations : []), [reservations]);
+  /** Room by room: a stay that changes room leaves one room and enters the next on the day of the change. */
+  const roomStays = useMemo(() => byRoom(safeReservations), [safeReservations]);
   const safeRooms = useMemo(() => {
     let baseList = Array.isArray(rooms) && rooms.length > 0 ? rooms : getStoredRooms();
     if (!baseList || baseList.length === 0) {
@@ -562,7 +568,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       baseList.map((r) => `${normalizeHotelBuilding(r.building)}_${(r.roomNumber || '').trim().toLowerCase()}`)
     );
     const extraRooms: Room[] = [];
-    safeReservations.forEach((r) => {
+    roomStays.forEach((r) => {
       if (r.roomNumber && r.roomNumber.trim()) {
         const bldgNorm = normalizeHotelBuilding(r.building) || 'Saifee';
         const rKey = `${bldgNorm}_${r.roomNumber.trim().toLowerCase()}`;
@@ -587,7 +593,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       }
     });
     return [...baseList, ...extraRooms];
-  }, [rooms, safeReservations]);
+  }, [rooms, roomStays]);
+  const buildings = useMemo(() => slipBuildings(safeRooms), [safeRooms]);
 
   // Today's date in YYYY-MM-DD
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
@@ -662,7 +669,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     row.scrollLeft = Math.max(0, chosen.offsetLeft - (row.clientWidth - chosen.offsetWidth) / 2);
   }, [selectedDate, displayDates.length]);
 
-  const [activeHotelFilter, setActiveHotelFilter] = useState<'ALL' | 'Saifee' | 'Burhani'>('ALL');
+  const [activeHotelFilter, setActiveHotelFilter] = useState<string>('ALL');
   const [activeTab, setActiveTab] = useState<ReceptionSlipTab>(initialTab || 'arrival_slip');
 
   // Room allocation printout: every building in the inventory, worked out afresh from the live data.
@@ -749,7 +756,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   }, [workerSubtasks]);
 
   const [portalFilterScope, setPortalFilterScope] = useState<'date' | 'all'>('date');
-  const [portalHotelFilter, setPortalHotelFilter] = useState<'ALL' | 'Saifee' | 'Burhani' | 'unallotted'>('ALL');
+  const [portalHotelFilter, setPortalHotelFilter] = useState<string>('ALL');
   const [portalSearchQuery, setPortalSearchQuery] = useState<string>('');
   const [pdfDownloadStatus, setPdfDownloadStatus] = useState<PdfDownloadResult | null>(null);
   const [pdfPreviewBlobUrl, setPdfPreviewBlobUrl] = useState<string | null>(null);
@@ -780,44 +787,28 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   const arrivalsOnDate = safeReservations.filter((r) => {
     const arr = normalizeDate(r.arrivalDate || r.arrivalDateTime || r.rawArrivalStr);
     return arr === selectedDate;
-  });
+  }).map((r) => withRoomOn(r, selectedDate));
 
   // Filter departures on selected date using robust normalization
   const departuresOnDate = safeReservations.filter((r) => {
     const dep = normalizeDate(r.departureDate || r.departureDateTime || r.rawDepartureStr);
     return dep === selectedDate;
-  });
+  }).map((r) => withRoomOn(r, selectedDate));
 
-  // In-house continuing stayers
-  const inHouseOnDate = safeReservations.filter((r) => {
-    const arr = normalizeDate(r.arrivalDate || r.arrivalDateTime || r.rawArrivalStr);
-    const dep = normalizeDate(r.departureDate || r.departureDateTime || r.rawDepartureStr);
-    return arr && dep && arr < selectedDate && dep > selectedDate;
-  });
-
-  // Unallotted arrivals & departures today (need immediate room assignment)
-  const unallottedArrivals = arrivalsOnDate.filter(
-    (r) => !r.building || (normalizeHotelBuilding(r.building) !== 'Saifee' && normalizeHotelBuilding(r.building) !== 'Burhani') || !r.roomNumber || r.roomNumber.trim() === ''
-  );
-  const unallottedDepartures = departuresOnDate.filter(
-    (r) => !r.building || (normalizeHotelBuilding(r.building) !== 'Saifee' && normalizeHotelBuilding(r.building) !== 'Burhani') || !r.roomNumber || r.roomNumber.trim() === ''
-  );
-
-  // Bifurcated by Hotel: Saifee & Burhani
-  const saifeeArrivals = arrivalsOnDate.filter((r) => normalizeHotelBuilding(r.building) === 'Saifee');
-  const saifeeDepartures = departuresOnDate.filter((r) => normalizeHotelBuilding(r.building) === 'Saifee');
-
-  const burhaniArrivals = arrivalsOnDate.filter((r) => normalizeHotelBuilding(r.building) === 'Burhani');
-  const burhaniDepartures = departuresOnDate.filter((r) => normalizeHotelBuilding(r.building) === 'Burhani');
+  // Per building, plus the zaereen who still need a room
+  const hasRoom = (r: Reservation) => !!r.roomNumber && r.roomNumber.trim() !== '';
+  const inBuilding = (list: Reservation[], building: string) => list.filter((r) => hasRoom(r) && normalizeHotelBuilding(r.building).toLowerCase() === building.toLowerCase());
+  const unallottedArrivals = arrivalsOnDate.filter((r) => !hasRoom(r));
+  const unallottedDepartures = departuresOnDate.filter((r) => !hasRoom(r));
 
   // Simple, high-readability Arrival Slip & Departure List datasets (Room #, Building, Tour ID, Family #, 1 pax per family, Arr/Dep dates, Turnover)
   const simpleArrivalsData = useMemo(
-    () => buildSimpleSlipEntries(arrivalsOnDate, safeReservations, selectedDate, 'arrival'),
-    [arrivalsOnDate, safeReservations, selectedDate]
+    () => buildSimpleSlipEntries(arrivalsOnDate, safeReservations, selectedDate, 'arrival', safeRooms),
+    [arrivalsOnDate, safeReservations, selectedDate, safeRooms]
   );
   const simpleDeparturesData = useMemo(
-    () => buildSimpleSlipEntries(departuresOnDate, safeReservations, selectedDate, 'departure'),
-    [departuresOnDate, safeReservations, selectedDate]
+    () => buildSimpleSlipEntries(departuresOnDate, safeReservations, selectedDate, 'departure', safeRooms),
+    [departuresOnDate, safeReservations, selectedDate, safeRooms]
   );
 
   // Room Preparation Schedule: Room-by-Room Departure & Arrival Turnover matrix
@@ -826,7 +817,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     const rNum = (room.roomNumber || '').trim().toLowerCase();
 
     // Departures from this room on selectedDate
-    const deps = safeReservations.filter((r) => {
+    const deps = roomStays.filter((r) => {
       const bMatch = normalizeHotelBuilding(r.building) === rBldgNorm;
       const nMatch = (r.roomNumber || '').trim().toLowerCase() === rNum;
       const depDate = normalizeDate(r.departureDate || r.departureDateTime || r.rawDepartureStr);
@@ -834,7 +825,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     });
 
     // Arrivals into this room on selectedDate
-    const arrs = safeReservations.filter((r) => {
+    const arrs = roomStays.filter((r) => {
       const bMatch = normalizeHotelBuilding(r.building) === rBldgNorm;
       const nMatch = (r.roomNumber || '').trim().toLowerCase() === rNum;
       const arrDate = normalizeDate(r.arrivalDate || r.arrivalDateTime || r.rawArrivalStr);
@@ -842,7 +833,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     });
 
     // In-house stayers (continuing over this date)
-    const inHouse = safeReservations.filter((r) => {
+    const inHouse = roomStays.filter((r) => {
       const bMatch = normalizeHotelBuilding(r.building) === rBldgNorm;
       const nMatch = (r.roomNumber || '').trim().toLowerCase() === rNum;
       const aDate = normalizeDate(r.arrivalDate || r.arrivalDateTime || r.rawArrivalStr);
@@ -930,7 +921,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     const room = (res.roomNumber || '').trim().toLowerCase();
     const fam = (res.family || '').trim().toLowerCase();
 
-    const sameRoomList = safeReservations.filter((other) => {
+    const sameRoomList = roomStays.filter((other) => {
       if ((other.building || '').trim().toLowerCase() !== bldg) return false;
       if ((other.roomNumber || '').trim().toLowerCase() !== room) return false;
       const arr = normalizeDate(other.arrivalDate || other.arrivalDateTime || other.rawArrivalStr);
@@ -1028,10 +1019,12 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   // Pre-computed Tour ID groupings for Tab 2
   const allArrivalsGroupedByTour = useMemo(() => groupAndSortByTour(arrivalsOnDate, true), [arrivalsOnDate]);
   const allDeparturesGroupedByTour = useMemo(() => groupAndSortByTour(departuresOnDate, false), [departuresOnDate]);
-  const saifeeArrivalsGroupedByTour = useMemo(() => groupAndSortByTour(saifeeArrivals, true), [saifeeArrivals]);
-  const saifeeDeparturesGroupedByTour = useMemo(() => groupAndSortByTour(saifeeDepartures, false), [saifeeDepartures]);
-  const burhaniArrivalsGroupedByTour = useMemo(() => groupAndSortByTour(burhaniArrivals, true), [burhaniArrivals]);
-  const burhaniDeparturesGroupedByTour = useMemo(() => groupAndSortByTour(burhaniDepartures, false), [burhaniDepartures]);
+  const roster = buildings.map((building) => {
+    const arrivals = inBuilding(arrivalsOnDate, building);
+    const departures = inBuilding(departuresOnDate, building);
+    return { building, heading: faizHeading(building), arrivals, departures,
+      arrivalGroups: groupAndSortByTour(arrivals, true), departureGroups: groupAndSortByTour(departures, false) };
+  });
   const unallottedArrivalsGroupedByTour = useMemo(() => groupAndSortByTour(unallottedArrivals, true), [unallottedArrivals]);
   const unallottedDeparturesGroupedByTour = useMemo(() => groupAndSortByTour(unallottedDepartures, false), [unallottedDepartures]);
 
@@ -1348,11 +1341,10 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       return portalFilterScope === 'all' ? true : dateTourIds.has(tour);
     });
     const all = pool.length;
-    const saifee = pool.filter((r) => normalizeHotelBuilding(r.building) === 'Saifee').length;
-    const burhani = pool.filter((r) => normalizeHotelBuilding(r.building) === 'Burhani').length;
+    const byBuilding = new Map(buildings.map((b) => [b, pool.filter((r) => normalizeHotelBuilding(r.building) === b).length]));
     const unallotted = pool.filter((r) => !r.roomNumber || r.roomNumber.trim() === '').length;
-    return { all, saifee, burhani, unallotted };
-  }, [safeReservations, portalFilterScope, dateTourIds]);
+    return { all, byBuilding, unallotted };
+  }, [safeReservations, portalFilterScope, dateTourIds, buildings]);
 
   // Worker task checklist toggle handlers
   const toggleWorkerSubtask = (itemId: string, taskKey: 'linen' | 'toilet' | 'cards') => {
@@ -1448,11 +1440,9 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     window.print();
   };
 
-  const handleDownloadPdf = (targetHotelInput?: 'ALL' | 'Saifee' | 'Burhani' | unknown) => {
-    const targetHotel: 'ALL' | 'Saifee' | 'Burhani' =
-      targetHotelInput === 'Saifee' || targetHotelInput === 'Burhani' || targetHotelInput === 'ALL'
-        ? targetHotelInput
-        : activeHotelFilter;
+  const handleDownloadPdf = (targetHotelInput?: unknown) => {
+    const targetHotel = typeof targetHotelInput === 'string' ? targetHotelInput : activeHotelFilter;
+    const printed = targetHotel === 'ALL' ? buildings : [targetHotel];
 
     const doc = new jsPDF({
       orientation: 'landscape',
@@ -1512,7 +1502,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
             }).join('\n\n')
           : '— None';
 
-        const roomCell = `Room ${item.room.roomNumber}\n${item.room.building} Hotel • Fl ${item.room.floor}\n\n[Total: ${activeResInRoom.length} Pax in Room]\n${famPaxSummary || 'No Zaereen'}`;
+        const roomCell = `Room ${item.room.roomNumber}\n${faizHeading(item.room.building)} • Fl ${item.room.floor}\n\n[Total: ${activeResInRoom.length} Pax in Room]\n${famPaxSummary || 'No Zaereen'}`;
 
         return [
           roomCell,
@@ -1559,25 +1549,12 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     let currentY = 75;
 
     const prepPool = showOnlyActiveRooms ? roomPrepSchedule.filter((p) => p.hasActivity) : roomPrepSchedule;
-    const saifeePrep = prepPool.filter((p) => (p.room.building || '').toLowerCase().includes('saifee'));
-    const burhaniPrep = prepPool.filter((p) => (p.room.building || '').toLowerCase().includes('burhani'));
-
-    if (targetHotel === 'Saifee') {
-      renderHeader('FAIZ-E-HUSAINI — SAIFEE HOTEL (70 ROOMS) TURNOVER SLIP', `ROOM TURNOVER & PREPARATION RECEPTION SLIP • DATE: ${selectedDate} • SEPARATE PRINT`);
-      renderPrepSection('SAIFEE HOTEL (70 ROOMS) — ROOM TURNOVER & PREPARATION MATRIX', saifeePrep, currentY);
-    } else if (targetHotel === 'Burhani') {
-      renderHeader('FAIZ-E-HUSAINI — BURHANI HOTEL (44 ROOMS) TURNOVER SLIP', `ROOM TURNOVER & PREPARATION RECEPTION SLIP • DATE: ${selectedDate} • SEPARATE PRINT`);
-      renderPrepSection('BURHANI HOTEL (44 ROOMS) — ROOM TURNOVER & PREPARATION MATRIX', burhaniPrep, currentY);
-    } else {
-      // ALL HOTELS: JOINED & BIFURCATED WITH PAGE BREAKS (Prompt: "pdf should be bifurcated as per hotels. different buildings can be printed seperately and when joined it can be done too")
-      renderHeader('FAIZ-E-HUSAINI — ROOM TURNOVER & PREPARATION RECEPTION SLIP (JOINED & BIFURCATED)', `OPERATIONAL DATE: ${selectedDate} • SAIFEE HOTEL (70 ROOMS) & BURHANI HOTEL (44 ROOMS)`);
-      renderPrepSection('PART 1: SAIFEE HOTEL (70 ROOMS) — ROOM TURNOVER & PREPARATION MATRIX', saifeePrep, currentY);
-
-      doc.addPage();
-      renderHeader('FAIZ-E-HUSAINI — ROOM TURNOVER & PREPARATION RECEPTION SLIP (PART 2: BURHANI HOTEL)', `OPERATIONAL DATE: ${selectedDate} • BURHANI HOTEL (44 ROOMS)`);
-      currentY = 75;
-      renderPrepSection('PART 2: BURHANI HOTEL (44 ROOMS) — ROOM TURNOVER & PREPARATION MATRIX', burhaniPrep, currentY);
-    }
+    // One page per building, so each can be handed out on its own.
+    printed.forEach((building, i) => {
+      if (i) doc.addPage();
+      renderHeader(`FAIZ-E-HUSAINI — ROOM TURNOVER & PREPARATION SLIP — ${faizHeading(building)}`, `OPERATIONAL DATE: ${selectedDate} • NAJAF AL-ASHRAF`);
+      renderPrepSection(faizHeading(building), prepPool.filter((p) => normalizeHotelBuilding(p.room.building) === building), currentY);
+    });
 
     currentY = (doc as any).lastAutoTable?.finalY ?? (currentY + 25);
     currentY += 15;
@@ -1603,18 +1580,16 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       doc.text('CONFIDENTIAL OPERATIONAL RECORD', pageWidth - 200, pageHeight - 12);
     }
 
-    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}_Hotel` : '_Joined_Bifurcated_Hotels';
+    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}` : '_All_Buildings';
     const fileName = `Faiz_Husaini_Room_Turnover_Prep_Slip_${selectedDate}${hotelSuffix}.pdf`;
     const res = saveOrDownloadPdf(doc, fileName);
     setPdfDownloadStatus(res);
   };
 
-  // Download Dedicated Simple Arrival Slip PDF (User requirement: Only room number, building name (separate for Saifee & Burhani), 1 pax per family member (or all if separate families), arrival & departure date. Very simple and readable)
-  const handleDownloadArrivalsPdf = (targetHotelInput?: 'ALL' | 'Saifee' | 'Burhani' | unknown) => {
-    const targetHotel: 'ALL' | 'Saifee' | 'Burhani' =
-      targetHotelInput === 'Saifee' || targetHotelInput === 'Burhani' || targetHotelInput === 'ALL'
-        ? targetHotelInput
-        : activeHotelFilter;
+  // Download Dedicated Simple Arrival Slip PDF (User requirement: Only room number, building name (a section per building), 1 pax per family member (or all if separate families), arrival & departure date. Very simple and readable)
+  const handleDownloadArrivalsPdf = (targetHotelInput?: unknown) => {
+    const targetHotel = typeof targetHotelInput === 'string' ? targetHotelInput : activeHotelFilter;
+    const printed = targetHotel === 'ALL' ? buildings : [targetHotel];
 
     const doc = new jsPDF({
       orientation: 'landscape',
@@ -1690,22 +1665,23 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
         doc.setFontSize(9);
         doc.setTextColor(235, 213, 158);
         doc.text(`TOUR ID: ${tg.tourId}`, 35, yPos + 12);
+        const officeX = 35 + doc.getTextWidth(`TOUR ID: ${tg.tourId}`) + 8;
 
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(255, 255, 255);
         doc.text(
           `•   OFFICE NAME: ${tg.officeName || '—'}   •   ${tg.entries.length} Rooms (Sorted Room-Wise), ${tg.totalPax} Zaereen${tg.totalTurnovers > 0 ? ` (${tg.totalTurnovers} Turnovers)` : ''}`,
-          155,
+          officeX,
           yPos + 12
         );
 
         const rows: string[][] = tg.entries.map((it) => [
           it.roomNumber ? `Room ${it.roomNumber}` : 'Unallotted',
-          `${it.building || ''} Hotel`,
+          it.roomNumber ? faizHeading(it.building) : 'Pending',
           it.tourIdDisplay || tg.tourId || '—',
           it.officeNameDisplay || tg.officeName || '—',
           it.familyNumberDisplay || '—',
-          it.paxNamesDisplay,
+          it.roomNote ? `${it.paxNamesDisplay}\n${it.roomNote}` : it.paxNamesDisplay,
           it.arrivalDate,
           it.arrivalTime || '—',
           it.departureDate,
@@ -1754,48 +1730,21 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
     let currentY = 68;
 
-    if (targetHotel === 'Saifee') {
-      renderHeader(
-        'FAIZ-E-HUSAINI — SAIFEE HOTEL (70 ROOMS) ARRIVAL SLIP',
-        `ARRIVAL DATE: ${selectedDate} • SEPARATE BUILDING PRINT • NAJAF AL-ASHRAF`
-      );
-      renderSectionTable('SAIFEE HOTEL (70 ROOMS) — ARRIVALS', simpleArrivalsData.saifee, currentY);
-    } else if (targetHotel === 'Burhani') {
-      renderHeader(
-        'FAIZ-E-HUSAINI — BURHANI HOTEL (44 ROOMS) ARRIVAL SLIP',
-        `ARRIVAL DATE: ${selectedDate} • SEPARATE BUILDING PRINT • NAJAF AL-ASHRAF`
-      );
-      renderSectionTable('BURHANI HOTEL (44 ROOMS) — ARRIVALS', simpleArrivalsData.burhani, currentY);
-    } else {
-      // Both hotels: Saifee then Burhani (separate page for clean printing per building)
-      renderHeader(
-        'FAIZ-E-HUSAINI — ARRIVAL SLIP (SAIFEE & BURHANI HOTELS)',
-        `OFFICIAL ARRIVAL DATE: ${selectedDate} • SAIFEE & BURHANI HOTELS • NAJAF AL-ASHRAF`
-      );
-      renderSectionTable('PART 1: SAIFEE HOTEL (70 ROOMS) — ARRIVALS', simpleArrivalsData.saifee, currentY);
-
-      doc.addPage();
-      renderHeader(
-        'FAIZ-E-HUSAINI — ARRIVAL SLIP (BURHANI HOTEL)',
-        `OFFICIAL ARRIVAL DATE: ${selectedDate} • BURHANI HOTEL (44 ROOMS) • NAJAF AL-ASHRAF`
-      );
-      currentY = 68;
-      renderSectionTable('PART 2: BURHANI HOTEL (44 ROOMS) — ARRIVALS', simpleArrivalsData.burhani, currentY);
-
-      if (simpleArrivalsData.unallotted.length > 0) {
+    // Every building starts its own page; one with nobody that day only takes its heading, on the page before.
+    const subtitle = `OFFICIAL ARRIVAL DATE: ${selectedDate} • NAJAF AL-ASHRAF`;
+    renderHeader('FAIZ-E-HUSAINI — ARRIVAL SLIP', subtitle);
+    simpleArrivalsData.sections.filter((b) => printed.includes(b.building)).forEach((b, i) => {
+      if (i && (b.entries.length > 0 || currentY > pageHeight - 110)) {
         doc.addPage();
-        renderHeader(
-          'FAIZ-E-HUSAINI — UNALLOTTED ARRIVALS (ATTENTION REQUIRED)',
-          `OFFICIAL ARRIVAL DATE: ${selectedDate} • PENDING ROOM ALLOTMENT`
-        );
+        renderHeader('FAIZ-E-HUSAINI — ARRIVAL SLIP', subtitle);
         currentY = 68;
-        renderSectionTable(
-          'PART 3: UNALLOTTED ZAEREEN (PENDING ROOM ALLOTMENT)',
-          simpleArrivalsData.unallotted,
-          currentY,
-          [185, 28, 28]
-        );
       }
+      currentY = renderSectionTable(b.heading, b.entries, currentY) + 14;
+    });
+    if (targetHotel === 'ALL' && simpleArrivalsData.unallotted.length > 0) {
+      doc.addPage();
+      renderHeader('FAIZ-E-HUSAINI — UNALLOTTED ARRIVALS (ATTENTION REQUIRED)', subtitle);
+      renderSectionTable('UNALLOTTED ZAEREEN (PENDING ROOM ALLOTMENT)', simpleArrivalsData.unallotted, 68, [185, 28, 28]);
     }
 
     const totalPages = doc.getNumberOfPages();
@@ -1807,18 +1756,16 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       doc.text('OFFICIAL LODGING RECORD', pageWidth - 160, pageHeight - 12);
     }
 
-    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}_Hotel` : '_Saifee_Burhani';
+    const hotelSuffix = targetHotel !== 'ALL' ? `_${faizHeading(targetHotel).replace(/ /g, '_')}` : '_All_Buildings';
     const fileName = `Faiz_Husaini_Arrival_Slip_${selectedDate}${hotelSuffix}.pdf`;
     const res = saveOrDownloadPdf(doc, fileName);
     setPdfDownloadStatus(res);
   };
 
   // Download Dedicated Simple Departure List PDF (User requirement: same clean 5 columns for departures)
-  const handleDownloadDeparturesPdf = (targetHotelInput?: 'ALL' | 'Saifee' | 'Burhani' | unknown) => {
-    const targetHotel: 'ALL' | 'Saifee' | 'Burhani' =
-      targetHotelInput === 'Saifee' || targetHotelInput === 'Burhani' || targetHotelInput === 'ALL'
-        ? targetHotelInput
-        : activeHotelFilter;
+  const handleDownloadDeparturesPdf = (targetHotelInput?: unknown) => {
+    const targetHotel = typeof targetHotelInput === 'string' ? targetHotelInput : activeHotelFilter;
+    const printed = targetHotel === 'ALL' ? buildings : [targetHotel];
 
     const doc = new jsPDF({
       orientation: 'landscape',
@@ -1894,22 +1841,23 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
         doc.setFontSize(9);
         doc.setTextColor(235, 213, 158);
         doc.text(`TOUR ID: ${tg.tourId}`, 35, yPos + 12);
+        const officeX = 35 + doc.getTextWidth(`TOUR ID: ${tg.tourId}`) + 8;
 
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(255, 255, 255);
         doc.text(
           `•   OFFICE NAME: ${tg.officeName || '—'}   •   ${tg.entries.length} Rooms (Sorted Room-Wise), ${tg.totalPax} Zaereen${tg.totalTurnovers > 0 ? ` (${tg.totalTurnovers} Turnovers)` : ''}`,
-          155,
+          officeX,
           yPos + 12
         );
 
         const rows: string[][] = tg.entries.map((it) => [
           it.roomNumber ? `Room ${it.roomNumber}` : 'Unallotted',
-          `${it.building || ''} Hotel`,
+          it.roomNumber ? faizHeading(it.building) : 'Pending',
           it.tourIdDisplay || tg.tourId || '—',
           it.officeNameDisplay || tg.officeName || '—',
           it.familyNumberDisplay || '—',
-          it.paxNamesDisplay,
+          it.roomNote ? `${it.paxNamesDisplay}\n${it.roomNote}` : it.paxNamesDisplay,
           it.arrivalDate,
           it.arrivalTime || '—',
           it.departureDate,
@@ -1958,48 +1906,21 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
     let currentY = 68;
 
-    if (targetHotel === 'Saifee') {
-      renderHeader(
-        'FAIZ-E-HUSAINI — SAIFEE HOTEL (70 ROOMS) DEPARTURE LIST',
-        `DEPARTURE DATE: ${selectedDate} • SEPARATE BUILDING PRINT • NAJAF AL-ASHRAF`
-      );
-      renderSectionTable('SAIFEE HOTEL (70 ROOMS) — DEPARTURES', simpleDeparturesData.saifee, currentY);
-    } else if (targetHotel === 'Burhani') {
-      renderHeader(
-        'FAIZ-E-HUSAINI — BURHANI HOTEL (44 ROOMS) DEPARTURE LIST',
-        `DEPARTURE DATE: ${selectedDate} • SEPARATE BUILDING PRINT • NAJAF AL-ASHRAF`
-      );
-      renderSectionTable('BURHANI HOTEL (44 ROOMS) — DEPARTURES', simpleDeparturesData.burhani, currentY);
-    } else {
-      // Both hotels: Saifee then Burhani (separate page for clean printing per building)
-      renderHeader(
-        'FAIZ-E-HUSAINI — DEPARTURE LIST (SAIFEE & BURHANI HOTELS)',
-        `OFFICIAL DEPARTURE DATE: ${selectedDate} • SAIFEE & BURHANI HOTELS • NAJAF AL-ASHRAF`
-      );
-      renderSectionTable('PART 1: SAIFEE HOTEL (70 ROOMS) — DEPARTURES', simpleDeparturesData.saifee, currentY);
-
-      doc.addPage();
-      renderHeader(
-        'FAIZ-E-HUSAINI — DEPARTURE LIST (BURHANI HOTEL)',
-        `OFFICIAL DEPARTURE DATE: ${selectedDate} • BURHANI HOTEL (44 ROOMS) • NAJAF AL-ASHRAF`
-      );
-      currentY = 68;
-      renderSectionTable('PART 2: BURHANI HOTEL (44 ROOMS) — DEPARTURES', simpleDeparturesData.burhani, currentY);
-
-      if (simpleDeparturesData.unallotted.length > 0) {
+    // Every building starts its own page; one with nobody that day only takes its heading, on the page before.
+    const subtitle = `OFFICIAL DEPARTURE DATE: ${selectedDate} • NAJAF AL-ASHRAF`;
+    renderHeader('FAIZ-E-HUSAINI — DEPARTURE LIST', subtitle);
+    simpleDeparturesData.sections.filter((b) => printed.includes(b.building)).forEach((b, i) => {
+      if (i && (b.entries.length > 0 || currentY > pageHeight - 110)) {
         doc.addPage();
-        renderHeader(
-          'FAIZ-E-HUSAINI — UNALLOTTED DEPARTURES (ATTENTION REQUIRED)',
-          `OFFICIAL DEPARTURE DATE: ${selectedDate} • PENDING ROOM ALLOTMENT`
-        );
+        renderHeader('FAIZ-E-HUSAINI — DEPARTURE LIST', subtitle);
         currentY = 68;
-        renderSectionTable(
-          'PART 3: UNALLOTTED ZAEREEN (PENDING ROOM ALLOTMENT)',
-          simpleDeparturesData.unallotted,
-          currentY,
-          [185, 28, 28]
-        );
       }
+      currentY = renderSectionTable(b.heading, b.entries, currentY) + 14;
+    });
+    if (targetHotel === 'ALL' && simpleDeparturesData.unallotted.length > 0) {
+      doc.addPage();
+      renderHeader('FAIZ-E-HUSAINI — UNALLOTTED DEPARTURES (ATTENTION REQUIRED)', subtitle);
+      renderSectionTable('UNALLOTTED ZAEREEN (PENDING ROOM ALLOTMENT)', simpleDeparturesData.unallotted, 68, [185, 28, 28]);
     }
 
     const totalPages = doc.getNumberOfPages();
@@ -2011,18 +1932,16 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       doc.text('OFFICIAL LODGING RECORD', pageWidth - 160, pageHeight - 12);
     }
 
-    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}_Hotel` : '_Saifee_Burhani';
+    const hotelSuffix = targetHotel !== 'ALL' ? `_${faizHeading(targetHotel).replace(/ /g, '_')}` : '_All_Buildings';
     const fileName = `Faiz_Husaini_Departure_List_${selectedDate}${hotelSuffix}.pdf`;
     const res = saveOrDownloadPdf(doc, fileName);
     setPdfDownloadStatus(res);
   };
 
   // Download Tour Roster PDF (Requirement 2) - bifurcated as per hotels
-  const handleDownloadRosterPdf = (targetHotelInput?: 'ALL' | 'Saifee' | 'Burhani' | unknown) => {
-    const targetHotel: 'ALL' | 'Saifee' | 'Burhani' =
-      targetHotelInput === 'Saifee' || targetHotelInput === 'Burhani' || targetHotelInput === 'ALL'
-        ? targetHotelInput
-        : activeHotelFilter;
+  const handleDownloadRosterPdf = (targetHotelInput?: unknown) => {
+    const targetHotel = typeof targetHotelInput === 'string' ? targetHotelInput : activeHotelFilter;
+    const printed = targetHotel === 'ALL' ? buildings : [targetHotel];
 
     const doc = new jsPDF({
       orientation: 'landscape',
@@ -2179,28 +2098,15 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
     let currentY = 75;
 
-    if (targetHotel === 'Saifee') {
-      renderHeader('FAIZ-E-HUSAINI — SAIFEE HOTEL (70 ROOMS) TOUR ROSTER', `ARRIVALS & DEPARTURES • OPERATIONAL DATE: ${selectedDate} • SEPARATE PRINT`);
-      renderRosterTables('SAIFEE HOTEL', saifeeArrivalsGroupedByTour, saifeeArrivals, saifeeDeparturesGroupedByTour, saifeeDepartures, currentY);
-    } else if (targetHotel === 'Burhani') {
-      renderHeader('FAIZ-E-HUSAINI — BURHANI HOTEL (44 ROOMS) TOUR ROSTER', `ARRIVALS & DEPARTURES • OPERATIONAL DATE: ${selectedDate} • SEPARATE PRINT`);
-      renderRosterTables('BURHANI HOTEL', burhaniArrivalsGroupedByTour, burhaniArrivals, burhaniDeparturesGroupedByTour, burhaniDepartures, currentY);
-    } else {
-      // Joined & Bifurcated
-      renderHeader('FAIZ-E-HUSAINI — DAILY TOUR ROSTER (JOINED & BIFURCATED AS PER HOTELS)', `OPERATIONAL DATE: ${selectedDate} • GROUPED BY TOUR ID & SORTED BY TIMING`);
-      renderRosterTables('PART 1: SAIFEE HOTEL', saifeeArrivalsGroupedByTour, saifeeArrivals, saifeeDeparturesGroupedByTour, saifeeDepartures, currentY);
-
+    roster.filter((b) => printed.includes(b.building)).forEach((b, i) => {
+      if (i) doc.addPage();
+      renderHeader(`FAIZ-E-HUSAINI — DAILY TOUR ROSTER — ${b.heading}`, `OPERATIONAL DATE: ${selectedDate} • GROUPED BY TOUR ID & SORTED BY TIMING`);
+      renderRosterTables(b.heading, b.arrivalGroups, b.arrivals, b.departureGroups, b.departures, currentY);
+    });
+    if (targetHotel === 'ALL' && (unallottedArrivals.length > 0 || unallottedDepartures.length > 0)) {
       doc.addPage();
-      renderHeader('FAIZ-E-HUSAINI — DAILY TOUR ROSTER (PART 2: BURHANI HOTEL)', `OPERATIONAL DATE: ${selectedDate} • BURHANI HOTEL (44 ROOMS)`);
-      currentY = 75;
-      renderRosterTables('PART 2: BURHANI HOTEL', burhaniArrivalsGroupedByTour, burhaniArrivals, burhaniDeparturesGroupedByTour, burhaniDepartures, currentY);
-
-      if (unallottedArrivals.length > 0 || unallottedDepartures.length > 0) {
-        doc.addPage();
-        renderHeader('FAIZ-E-HUSAINI — DAILY TOUR ROSTER (PART 3: UNALLOTTED ZAEREEN)', `OPERATIONAL DATE: ${selectedDate} • PENDING ROOM ALLOTMENTS`);
-        currentY = 75;
-        renderRosterTables('PART 3: UNALLOTTED ZAEREEN', unallottedArrivalsGroupedByTour, unallottedArrivals, unallottedDeparturesGroupedByTour, unallottedDepartures, currentY);
-      }
+      renderHeader('FAIZ-E-HUSAINI — DAILY TOUR ROSTER — UNALLOTTED ZAEREEN', `OPERATIONAL DATE: ${selectedDate} • PENDING ROOM ALLOTMENTS`);
+      renderRosterTables('UNALLOTTED ZAEREEN', unallottedArrivalsGroupedByTour, unallottedArrivals, unallottedDeparturesGroupedByTour, unallottedDepartures, currentY);
     }
 
     currentY = (doc as any).lastAutoTable?.finalY ?? (currentY + 25);
@@ -2225,7 +2131,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       doc.text('BIFURCATED ADMINISTRATIVE RECORD', pageWidth - 200, pageHeight - 12);
     }
 
-    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}_Hotel` : '_Joined_Bifurcated_Hotels';
+    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}` : '_All_Buildings';
     const fileName = `Faiz_Husaini_Tour_Roster_${selectedDate}${hotelSuffix}.pdf`;
     const res = saveOrDownloadPdf(doc, fileName);
     setPdfDownloadStatus(res);
@@ -2233,13 +2139,11 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
   // Download Worker Room Operations Summary Sheet (Requirement 3) - bifurcated as per hotels
   const handleDownloadWorkerPdf = (
-    targetHotelInput?: 'ALL' | 'Saifee' | 'Burhani' | unknown,
+    targetHotelInput?: unknown,
     modeInput?: 'grouped' | 'room_numeric'
   ) => {
-    const targetHotel: 'ALL' | 'Saifee' | 'Burhani' =
-      targetHotelInput === 'Saifee' || targetHotelInput === 'Burhani' || targetHotelInput === 'ALL'
-        ? targetHotelInput
-        : activeHotelFilter;
+    const targetHotel = typeof targetHotelInput === 'string' ? targetHotelInput : activeHotelFilter;
+    const printed = targetHotel === 'ALL' ? buildings : [targetHotel];
     const mode = modeInput || workerViewMode;
 
     const doc = new jsPDF({
@@ -2288,7 +2192,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       if (mode === 'room_numeric') {
         // Mode 1: Base organized strictly by Room Number
         sectionNumeric.forEach((item) => {
-          const roomCell = `Room ${item.roomNumber}\n${item.building} Hotel • Fl ${item.floor}`;
+          const roomCell = `Room ${item.roomNumber}\n${faizHeading(item.building)} • Fl ${item.floor}`;
           const timingCell = `${item.actionType}\n${item.timeLabel}`;
           const officeTourCell = `Office:\n${item.officeName}\n\nTour ID:\n${item.tourRefNo}`;
           const famPaxCell = `Family #${item.familyNumbers}\n\n[Total: ${item.totalPaxInRoom} Pax in Room]`;
@@ -2317,7 +2221,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
             ]);
 
             tourGroup.items.forEach((item) => {
-              const roomCell = `Room ${item.roomNumber}\n${item.building} Hotel • Fl ${item.floor}`;
+              const roomCell = `Room ${item.roomNumber}\n${faizHeading(item.building)} • Fl ${item.floor}`;
               const timingCell = `${item.actionType}\n${item.timeLabel}`;
               const officeTourCell = `Office:\n${officeGroup.officeName}\n\nTour ID:\n${tourGroup.tourRefNo}`;
               const famPaxCell = `Family #${item.familyNumbers}\n\n[Total: ${item.totalPaxInRoom} Pax in Room]`;
@@ -2362,22 +2266,11 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
     let currentY = 75;
 
-    if (targetHotel === 'Saifee') {
-      renderHeader('FAIZ-E-HUSAINI — SAIFEE HOTEL (70 ROOMS) WORKER SHEET', `HOUSEKEEPING EXECUTION • DATE: ${selectedDate} • SEPARATE PRINT`);
-      renderWorkerSection('SAIFEE HOTEL (70 ROOMS) — ROOM OPERATIONS & TURNOVER', 'Saifee', currentY);
-    } else if (targetHotel === 'Burhani') {
-      renderHeader('FAIZ-E-HUSAINI — BURHANI HOTEL (44 ROOMS) WORKER SHEET', `HOUSEKEEPING EXECUTION • DATE: ${selectedDate} • SEPARATE PRINT`);
-      renderWorkerSection('BURHANI HOTEL (44 ROOMS) — ROOM OPERATIONS & TURNOVER', 'Burhani', currentY);
-    } else {
-      // Joined & Bifurcated
-      renderHeader('FAIZ-E-HUSAINI — WORKER ROOM OPERATIONS SHEET (JOINED & BIFURCATED)', `HOUSEKEEPING & ROOM ATTENDANTS EXECUTION SHEET • DATE: ${selectedDate}`);
-      renderWorkerSection('PART 1: SAIFEE HOTEL (70 ROOMS) — ROOM OPERATIONS', 'Saifee', currentY);
-
-      doc.addPage();
-      renderHeader('FAIZ-E-HUSAINI — WORKER ROOM OPERATIONS SHEET (PART 2: BURHANI HOTEL)', `HOUSEKEEPING & ROOM ATTENDANTS EXECUTION SHEET • DATE: ${selectedDate}`);
-      currentY = 75;
-      renderWorkerSection('PART 2: BURHANI HOTEL (44 ROOMS) — ROOM OPERATIONS', 'Burhani', currentY);
-    }
+    printed.forEach((building, i) => {
+      if (i) doc.addPage();
+      renderHeader(`FAIZ-E-HUSAINI — WORKER ROOM OPERATIONS SHEET — ${faizHeading(building)}`, `HOUSEKEEPING & ROOM ATTENDANTS EXECUTION SHEET • DATE: ${selectedDate}`);
+      renderWorkerSection(faizHeading(building), building, currentY);
+    });
 
     currentY = (doc as any).lastAutoTable?.finalY ?? (currentY + 25);
     currentY += 15;
@@ -2401,18 +2294,15 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       doc.text('BIFURCATED ADMINISTRATIVE RECORD', pageWidth - 200, pageHeight - 12);
     }
 
-    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}_Hotel` : '_Joined_Bifurcated_Hotels';
+    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}` : '_All_Buildings';
     const fileName = `Faiz_Husaini_Worker_Room_Operations_${selectedDate}${hotelSuffix}.pdf`;
     const res = saveOrDownloadPdf(doc, fileName);
     setPdfDownloadStatus(res);
   };
 
   // Download Assistant Portal Allotment Checklist PDF (Requirement 4) - bifurcated as per hotels & unallotted
-  const handleDownloadPortalUploadPdf = (targetHotelInput?: 'ALL' | 'Saifee' | 'Burhani' | 'unallotted' | unknown) => {
-    const targetHotel: 'ALL' | 'Saifee' | 'Burhani' | 'unallotted' =
-      targetHotelInput === 'Saifee' || targetHotelInput === 'Burhani' || targetHotelInput === 'ALL' || targetHotelInput === 'unallotted'
-        ? targetHotelInput
-        : portalHotelFilter;
+  const handleDownloadPortalUploadPdf = (targetHotelInput?: unknown) => {
+    const targetHotel = typeof targetHotelInput === 'string' ? targetHotelInput : portalHotelFilter;
 
     const doc = new jsPDF({
       orientation: 'landscape',
@@ -2509,7 +2399,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
         ]);
 
         items.forEach((r) => {
-          const roomStr = r.roomNumber ? `Room ${r.roomNumber}\n(${r.building} Hotel)` : 'UNALLOTTED\n[Needs Room]';
+          const roomStr = stayRooms(r).length > 1 ? roomsText(r) : r.roomNumber ? `Room ${r.roomNumber}\n(${faizHeading(r.building)})` : 'UNALLOTTED\n[Needs Room]';
           const isUploaded = (portalUploadedMap[r.id] ?? r.isUploadedToPortal) ? '[✓] Uploaded' : '[  ] Pending';
           const arrTime = getReservationArrivalTime(r, SUBVENUE_ARRIVAL_TIME);
           const depTime = departurePoint(r);
@@ -2557,12 +2447,9 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
     let currentY = 75;
 
-    if (targetHotel === 'Saifee') {
-      renderHeader('FAIZ-E-HUSAINI — SAIFEE HOTEL PORTAL UPLOAD CHECKLIST', `DATE: ${selectedDate} • SEPARATE PRINT • SAIFEE (70 ROOMS)`);
-      renderPortalSection('SAIFEE HOTEL — ASSISTANT PORTAL ALLOTMENT CHECKLIST', 'Saifee', currentY);
-    } else if (targetHotel === 'Burhani') {
-      renderHeader('FAIZ-E-HUSAINI — BURHANI HOTEL PORTAL UPLOAD CHECKLIST', `DATE: ${selectedDate} • SEPARATE PRINT • BURHANI (44 ROOMS)`);
-      renderPortalSection('BURHANI HOTEL — ASSISTANT PORTAL ALLOTMENT CHECKLIST', 'Burhani', currentY);
+    if (buildings.includes(targetHotel)) {
+      renderHeader(`FAIZ-E-HUSAINI — PORTAL UPLOAD CHECKLIST — ${faizHeading(targetHotel)}`, `DATE: ${selectedDate} • SEPARATE PRINT`);
+      renderPortalSection(faizHeading(targetHotel), targetHotel, currentY);
     } else if (targetHotel === 'unallotted') {
       renderHeader('FAIZ-E-HUSAINI — UNALLOTTED ZAEREEN PORTAL UPLOAD CHECKLIST', `PENDING ROOM ALLOTMENTS • SCOPE: ${portalFilterScope.toUpperCase()}`);
       renderPortalSection('UNALLOTTED ZAEREEN (NEEDS ROOM ALLOTMENT)', 'unallotted', currentY);
@@ -2594,7 +2481,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
       doc.text('BIFURCATED ADMINISTRATIVE RECORD', pageWidth - 200, pageHeight - 12);
     }
 
-    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}_Hotel` : '_Joined_Bifurcated_Hotels';
+    const hotelSuffix = targetHotel !== 'ALL' ? `_${targetHotel}` : '_All_Buildings';
     const fileName = `Faiz_Husaini_Assistant_Portal_Upload_${selectedDate}${hotelSuffix}.pdf`;
     const res = saveOrDownloadPdf(doc, fileName);
     setPdfDownloadStatus(res);
@@ -2619,7 +2506,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
   const activeSlip = slipTabs.find((t) => t.id === activeTab) ?? slipTabs[0];
 
   /** PDF of the slip on screen: for the chosen building filter, or for one named building. */
-  const downloadSlipPdf = (hotel?: 'Saifee' | 'Burhani') => {
+  const downloadSlipPdf = (hotel?: string) => {
     if (activeTab === 'room_allocation') handleDownloadAllocationPdf(hotel ?? allocationBuilding);
     else if (activeTab === 'arrival_slip') handleDownloadArrivalsPdf(hotel ?? activeHotelFilter);
     else if (activeTab === 'departure_list') handleDownloadDeparturesPdf(hotel ?? activeHotelFilter);
@@ -2629,12 +2516,11 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
     else handleDownloadPdf(hotel ?? activeHotelFilter);
   };
 
-  const buildingCounts =
-    activeTab === 'arrival_slip'
-      ? { all: simpleArrivalsData.totalRooms, saifee: simpleArrivalsData.saifee.length, burhani: simpleArrivalsData.burhani.length, unit: 'rooms arriving' }
-      : activeTab === 'departure_list'
-      ? { all: simpleDeparturesData.totalRooms, saifee: simpleDeparturesData.saifee.length, burhani: simpleDeparturesData.burhani.length, unit: 'rooms departing' }
-      : { all: 114, saifee: 70, burhani: 44, unit: 'rooms' };
+  const slipSections = activeTab === 'arrival_slip' ? simpleArrivalsData : activeTab === 'departure_list' ? simpleDeparturesData : null;
+  const countUnit = activeTab === 'arrival_slip' ? 'rooms arriving' : activeTab === 'departure_list' ? 'rooms departing' : 'rooms';
+  const buildingCount = (building: string) => slipSections
+    ? slipSections.sections.find((b) => b.building === building)?.entries.length ?? 0
+    : safeRooms.filter((r) => normalizeHotelBuilding(r.building) === building).length;
 
   const slipSegWrap = 'inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-stone-100 ring-1 ring-inset ring-stone-200';
   const slipSegBtn = (selected: boolean) =>
@@ -2850,24 +2736,22 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 </div>
                 ) : (
                 <div role="group" aria-labelledby="reception-slip-building-label" className={slipSegWrap}>
-                  {(
-                    [
-                      ['ALL', 'All', buildingCounts.all],
-                      ['Saifee', 'Saifee', buildingCounts.saifee],
-                      ['Burhani', 'Burhani', buildingCounts.burhani],
-                    ] as const
-                  ).map(([value, label, count]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={activeHotelFilter === value}
-                      onClick={() => setActiveHotelFilter(value)}
-                      title={`${label === 'All' ? 'All buildings' : `${label} Hotel`}: ${count} ${buildingCounts.unit}`}
-                      className={slipSegBtn(activeHotelFilter === value)}
-                    >
-                      {label} <span className="tabular-nums font-normal text-stone-500">({count})</span>
-                    </button>
-                  ))}
+                  {['ALL', ...buildings].map((value) => {
+                    const label = value === 'ALL' ? 'All' : faizHeading(value);
+                    const count = value !== 'ALL' ? buildingCount(value) : slipSections ? slipSections.totalRooms : safeRooms.length;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={activeHotelFilter === value}
+                        onClick={() => setActiveHotelFilter(value)}
+                        title={`${value === 'ALL' ? 'All buildings' : label}: ${count} ${countUnit}`}
+                        className={slipSegBtn(activeHotelFilter === value)}
+                      >
+                        {label} <span className="tabular-nums font-normal text-stone-500">({count})</span>
+                      </button>
+                    );
+                  })}
                 </div>
                 )}
               </div>
@@ -3060,30 +2944,24 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       {activeTab !== 'room_allocation' && (<>
                       <MenuDivider />
                       <MenuHeading>{activeSlip.label}, one building</MenuHeading>
-                      <MenuItem
-                        icon={Building2}
-                        onClick={() => {
-                          close();
-                          downloadSlipPdf('Saifee');
-                        }}
-                      >
-                        Saifee only
-                      </MenuItem>
-                      <MenuItem
-                        icon={Building2}
-                        onClick={() => {
-                          close();
-                          downloadSlipPdf('Burhani');
-                        }}
-                      >
-                        Burhani only
-                      </MenuItem>
+                      {buildings.map((b) => (
+                        <MenuItem
+                          key={b}
+                          icon={Building2}
+                          onClick={() => {
+                            close();
+                            downloadSlipPdf(b);
+                          }}
+                        >
+                          {faizHeading(b)} only
+                        </MenuItem>
+                      ))}
                       </>)}
                       <MenuDivider />
                       <MenuHeading>Arrival slip, {selectedDate}</MenuHeading>
                       <MenuItem
                         icon={LogIn}
-                        hint="Both buildings, with page breaks"
+                        hint="Every building, with page breaks"
                         onClick={() => {
                           close();
                           handleDownloadArrivalsPdf('ALL');
@@ -3091,29 +2969,23 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       >
                         Arrival slip PDF
                       </MenuItem>
-                      <MenuItem
-                        icon={LogIn}
-                        onClick={() => {
-                          close();
-                          handleDownloadArrivalsPdf('Saifee');
-                        }}
-                      >
-                        Saifee arrivals ({simpleArrivalsData.saifee.length})
-                      </MenuItem>
-                      <MenuItem
-                        icon={LogIn}
-                        onClick={() => {
-                          close();
-                          handleDownloadArrivalsPdf('Burhani');
-                        }}
-                      >
-                        Burhani arrivals ({simpleArrivalsData.burhani.length})
-                      </MenuItem>
+                      {buildings.map((b) => (
+                        <MenuItem
+                          key={b}
+                          icon={LogIn}
+                          onClick={() => {
+                            close();
+                            handleDownloadArrivalsPdf(b);
+                          }}
+                        >
+                          {faizHeading(b)} arrivals ({simpleArrivalsData.sections.find((x) => x.building === b)?.entries.length ?? 0})
+                        </MenuItem>
+                      ))}
                       <MenuDivider />
                       <MenuHeading>Departure list, {selectedDate}</MenuHeading>
                       <MenuItem
                         icon={LogOut}
-                        hint="Both buildings, with page breaks"
+                        hint="Every building, with page breaks"
                         onClick={() => {
                           close();
                           handleDownloadDeparturesPdf('ALL');
@@ -3121,26 +2993,20 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       >
                         Departure list PDF
                       </MenuItem>
-                      <MenuItem
-                        icon={LogOut}
-                        onClick={() => {
-                          close();
-                          handleDownloadDeparturesPdf('Saifee');
-                        }}
-                      >
-                        Saifee departures ({simpleDeparturesData.saifee.length})
-                      </MenuItem>
-                      <MenuItem
-                        icon={LogOut}
-                        onClick={() => {
-                          close();
-                          handleDownloadDeparturesPdf('Burhani');
-                        }}
-                      >
-                        Burhani departures ({simpleDeparturesData.burhani.length})
-                      </MenuItem>
+                      {buildings.map((b) => (
+                        <MenuItem
+                          key={b}
+                          icon={LogOut}
+                          onClick={() => {
+                            close();
+                            handleDownloadDeparturesPdf(b);
+                          }}
+                        >
+                          {faizHeading(b)} departures ({simpleDeparturesData.sections.find((x) => x.building === b)?.entries.length ?? 0})
+                        </MenuItem>
+                      ))}
                       <MenuDivider />
-                      <MenuHeading>Other sheets, {activeHotelFilter === 'ALL' ? 'all buildings' : activeHotelFilter}</MenuHeading>
+                      <MenuHeading>Other sheets, {activeHotelFilter === 'ALL' ? 'all buildings' : faizHeading(activeHotelFilter)}</MenuHeading>
                       <MenuItem
                         icon={DoorClosed}
                         onClick={() => {
@@ -3304,7 +3170,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                   <span className="text-brand-700 font-bold underline">
                     {formatSafeDateLabel(selectedDate, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
                   </span>{' '}
-                  • Saifee Hotel & Burhani Hotel
+                  • {(activeHotelFilter === 'ALL' ? buildings : [activeHotelFilter]).map(faizHeading).join(', ')}
                 </>
               ) : activeTab === 'departure_list' ? (
                 <>
@@ -3312,7 +3178,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                   <span className="text-brand-700 font-bold underline">
                     {formatSafeDateLabel(selectedDate, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
                   </span>{' '}
-                  • Saifee Hotel & Burhani Hotel
+                  • {(activeHotelFilter === 'ALL' ? buildings : [activeHotelFilter]).map(faizHeading).join(', ')}
                 </>
               ) : activeTab === 'room_allocation' ? (
                 <>
@@ -3336,17 +3202,14 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
 
           {/* Quick Metrics Bar */}
           {activeTab === 'arrival_slip' ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
-                <span className="text-stone-500 text-[10px] uppercase font-bold block">Saifee Hotel Arrivals</span>
-                <span className="text-base font-extrabold text-emerald-900">{simpleArrivalsData.saifee.length} Rooms</span>
-                <span className="text-[10px] text-stone-500 block">70 Room Capacity</span>
-              </div>
-              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
-                <span className="text-stone-500 text-[10px] uppercase font-bold block">Burhani Hotel Arrivals</span>
-                <span className="text-base font-extrabold text-emerald-900">{simpleArrivalsData.burhani.length} Rooms</span>
-                <span className="text-[10px] text-stone-500 block">44 Room Capacity</span>
-              </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 print:grid-cols-6 gap-3 text-xs">
+              {simpleArrivalsData.sections.map((b) => (
+                <div key={b.building} className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                  <span className="text-stone-500 text-[10px] font-bold block">{b.heading}</span>
+                  <span className="text-base font-extrabold text-emerald-900">{b.entries.length} Rooms</span>
+                  <span className="text-[10px] text-stone-500 block">Arriving</span>
+                </div>
+              ))}
               <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300">
                 <span className="text-amber-900 text-[10px] uppercase font-black flex items-center gap-1">
                   <RefreshCw className="w-3 h-3 text-amber-700" />
@@ -3371,17 +3234,14 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
               </div>
             </div>
           ) : activeTab === 'departure_list' ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200">
-                <span className="text-stone-500 text-[10px] uppercase font-bold block">Saifee Hotel Departures</span>
-                <span className="text-base font-extrabold text-amber-900">{simpleDeparturesData.saifee.length} Rooms</span>
-                <span className="text-[10px] text-stone-500 block">Vacating today</span>
-              </div>
-              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200">
-                <span className="text-stone-500 text-[10px] uppercase font-bold block">Burhani Hotel Departures</span>
-                <span className="text-base font-extrabold text-amber-900">{simpleDeparturesData.burhani.length} Rooms</span>
-                <span className="text-[10px] text-stone-500 block">Vacating today</span>
-              </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 print:grid-cols-6 gap-3 text-xs">
+              {simpleDeparturesData.sections.map((b) => (
+                <div key={b.building} className="p-2.5 rounded-lg bg-amber-50 border border-amber-200">
+                  <span className="text-stone-500 text-[10px] font-bold block">{b.heading}</span>
+                  <span className="text-base font-extrabold text-amber-900">{b.entries.length} Rooms</span>
+                  <span className="text-[10px] text-stone-500 block">Departing</span>
+                </div>
+              ))}
               <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300">
                 <span className="text-amber-900 text-[10px] uppercase font-black flex items-center gap-1">
                   <RefreshCw className="w-3 h-3 text-amber-700" />
@@ -3435,8 +3295,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
               </div>
               <div className="p-2.5 rounded-lg bg-stone-50 border border-stone-200">
                 <span className="text-stone-500 text-[10px] uppercase font-bold block">Total Hotel Inventory</span>
-                <span className="text-base font-extrabold text-brand-700">114 Official Rooms</span>
-                <span className="text-[10px] text-stone-500 block">Saifee (70) • Burhani (44)</span>
+                <span className="text-base font-extrabold text-brand-700">{safeRooms.length} Rooms</span>
+                <span className="text-[10px] text-stone-500 block">{buildings.map((b) => `${faizHeading(b)} (${safeRooms.filter((r) => normalizeHotelBuilding(r.building) === b).length})`).join(' • ')}</span>
               </div>
             </div>
           )}
@@ -3446,23 +3306,23 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
           {/* Simple Arrival Slip Table (User requirement) */}
           {activeTab === 'arrival_slip' && (
             <div className="space-y-6">
-              {/* Saifee Hotel Arrivals */}
-              {(activeHotelFilter === 'ALL' || activeHotelFilter === 'Saifee') && (
-                <div className="space-y-3">
+              {/* One section per building */}
+              {simpleArrivalsData.sections.filter((b) => activeHotelFilter === 'ALL' || activeHotelFilter === b.building).map((b, i) => (
+                <div key={b.building} className={`space-y-3${i ? ' print:break-before-page' : ''}`}>
                   <div className="flex items-center justify-between bg-brand-700 text-white px-4 py-2.5 rounded-xl shadow-xs">
                     <div className="flex items-center gap-2">
                       <Building2 className="w-4 h-4 text-gold-200" />
                       <span className="font-black text-sm text-gold-200 tracking-wide">
-                        SAIFEE HOTEL (70 ROOMS) — ARRIVALS
+                        {b.heading}
                       </span>
                     </div>
                     <div className="text-xs font-semibold text-emerald-100">
-                      {simpleArrivalsData.saifee.length} Rooms • {simpleArrivalsData.saifee.reduce((s, r) => s + r.rawReservations.length, 0)} Zaereen • {simpleArrivalsData.saifeeTourGroups.length} Tours • {simpleArrivalsData.saifee.filter(r => r.isTurnover).length} Turnovers
+                      {b.entries.length} Rooms • {b.entries.reduce((s, r) => s + r.rawReservations.length, 0)} Zaereen • {b.tourGroups.length} Tours • {b.entries.filter(r => r.isTurnover).length} Turnovers
                     </div>
                   </div>
 
                   {(() => {
-                    const groups = simpleArrivalsData.saifeeTourGroups
+                    const groups = b.tourGroups
                       .map((g) => ({
                         ...g,
                         displayedEntries: showOnlyTurnoversInSlip ? g.entries.filter((e) => e.isTurnover) : g.entries,
@@ -3473,8 +3333,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       return (
                         <div className="p-6 text-center text-xs text-stone-500 italic bg-white border border-stone-200 rounded-xl">
                           {showOnlyTurnoversInSlip
-                            ? `No turnover rooms scheduled for Saifee Hotel on ${selectedDate}`
-                            : `No arrivals scheduled for Saifee Hotel on ${selectedDate}`}
+                            ? `No turnover rooms scheduled for ${b.heading} on ${selectedDate}`
+                            : `No arrivals scheduled for ${b.heading} on ${selectedDate}`}
                         </div>
                       );
                     }
@@ -3551,7 +3411,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                         </span>
                                       </td>
                                       <td className="py-2.5 px-3 text-center align-middle font-bold text-stone-700 text-xs">
-                                        Saifee Hotel
+                                        {b.heading}
                                       </td>
                                       <td className="py-2.5 px-3 text-center align-middle">
                                         <span className="font-mono text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded inline-block">
@@ -3580,6 +3440,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                               )}
                                             </div>
                                           ))}
+                                          {entry.roomNote && <div className="text-[11px] font-semibold text-stone-600">{entry.roomNote}</div>}
                                         </div>
                                       </td>
                                       <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-stone-800 text-xs">
@@ -3618,186 +3479,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                     );
                   })()}
                 </div>
-              )}
-
-              {/* Printable Page Break between Saifee and Burhani */}
-              {activeHotelFilter === 'ALL' && (
-                <div className="hidden print:block h-6 break-before-page" />
-              )}
-
-              {/* Burhani Hotel Arrivals */}
-              {(activeHotelFilter === 'ALL' || activeHotelFilter === 'Burhani') && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between bg-brand-700 text-white px-4 py-2.5 rounded-xl shadow-xs">
-                    <div className="flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-gold-200" />
-                      <span className="font-black text-sm text-gold-200 tracking-wide">
-                        BURHANI HOTEL (44 ROOMS) — ARRIVALS
-                      </span>
-                    </div>
-                    <div className="text-xs font-semibold text-emerald-100">
-                      {simpleArrivalsData.burhani.length} Rooms • {simpleArrivalsData.burhani.reduce((s, r) => s + r.rawReservations.length, 0)} Zaereen • {simpleArrivalsData.burhaniTourGroups.length} Tours • {simpleArrivalsData.burhani.filter(r => r.isTurnover).length} Turnovers
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const groups = simpleArrivalsData.burhaniTourGroups
-                      .map((g) => ({
-                        ...g,
-                        displayedEntries: showOnlyTurnoversInSlip ? g.entries.filter((e) => e.isTurnover) : g.entries,
-                      }))
-                      .filter((g) => g.displayedEntries.length > 0);
-
-                    if (groups.length === 0) {
-                      return (
-                        <div className="p-6 text-center text-xs text-stone-500 italic bg-white border border-stone-200 rounded-xl">
-                          {showOnlyTurnoversInSlip
-                            ? `No turnover rooms scheduled for Burhani Hotel on ${selectedDate}`
-                            : `No arrivals scheduled for Burhani Hotel on ${selectedDate}`}
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div className="space-y-4">
-                        {groups.map((group) => (
-                          <div key={group.tourId} className="border border-stone-300 rounded-xl overflow-hidden shadow-2xs bg-white">
-                            {/* Tour ID & Office Name Clubbed Banner */}
-                            <div className="bg-brand-800 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-black/20">
-                              <div className="flex items-center gap-2.5 flex-wrap">
-                                <span className="text-[10px] uppercase font-black tracking-wider text-gold-200 bg-black/30 px-2 py-0.5 rounded border border-gold-400/40">
-                                  Tour Group
-                                </span>
-                                <span className="font-mono font-bold text-sm text-white">
-                                  Tour ID: <span className="text-gold-200 font-black">{group.tourId}</span>
-                                </span>
-                                <span className="text-white/40 font-bold">•</span>
-                                <span className="text-xs text-white/90">
-                                  Office Name:{' '}
-                                  <span className="font-extrabold text-amber-300 bg-black/30 px-2 py-0.5 rounded border border-amber-300/30">
-                                    {group.officeName || '—'}
-                                  </span>
-                                </span>
-                              </div>
-                              <div className="text-[11px] font-semibold text-white/90 flex items-center gap-2">
-                                <span className="bg-black/30 px-2.5 py-0.5 rounded text-emerald-200 font-mono font-bold">
-                                  {group.displayedEntries.length} Rooms (Sorted Room-Wise)
-                                </span>
-                                <span>•</span>
-                                <span>{group.totalPax} Zaereen</span>
-                                {group.totalTurnovers > 0 && (
-                                  <>
-                                    <span>•</span>
-                                    <span className="text-amber-300 font-bold bg-amber-950/80 px-2 py-0.5 rounded border border-amber-400/50">
-                                      {group.totalTurnovers} Turnovers
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Table sorted room-wise within this Tour ID */}
-                            <div className="overflow-x-auto">
-                              <table className="w-full text-left border-collapse">
-                                <thead>
-                                  <tr className="bg-stone-100 text-stone-800 text-[11px] font-extrabold uppercase tracking-wider border-b border-stone-300">
-                                    <th className="py-2.5 px-2.5 w-[7%] text-center">Room #</th>
-                                    <th className="py-2.5 px-2 w-[8%] text-center">Building</th>
-                                    <th className="py-2.5 px-2.5 w-[11%] text-center">Tour ID</th>
-                                    <th className="py-2.5 px-2.5 w-[13%] text-center">Office Name</th>
-                                    <th className="py-2.5 px-2 w-[6%] text-center">Family #</th>
-                                    <th className="py-2.5 px-3 w-[21%]">Name of Pax (1 per Family)</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Point & Time</th>
-                                    <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-stone-200 text-xs">
-                                  {group.displayedEntries.map((entry, idx) => (
-                                    <tr
-                                      key={idx}
-                                      className={`transition ${
-                                        entry.isTurnover
-                                          ? 'bg-amber-50/80 hover:bg-amber-100/80 border-l-4 border-l-amber-500'
-                                          : 'hover:bg-emerald-50/50'
-                                      }`}
-                                    >
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="font-mono font-black text-sm text-brand-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg inline-block">
-                                          Room {entry.roomNumber}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle font-bold text-stone-700 text-xs">
-                                        Burhani Hotel
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="font-mono text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded inline-block">
-                                          {entry.tourIdDisplay || group.tourId || '—'}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="text-xs font-semibold text-stone-800 bg-stone-50 border border-stone-200 px-2 py-0.5 rounded inline-block">
-                                          {entry.officeNameDisplay || group.officeName || '—'}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="font-mono text-xs font-bold text-stone-800 bg-stone-100 border border-stone-300 px-2 py-0.5 rounded inline-block">
-                                          {entry.familyNumberDisplay || '—'}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-4 align-middle">
-                                        <div className="space-y-1">
-                                          {entry.paxPerFamily.map((fam, fIdx) => (
-                                            <div key={fIdx} className="flex items-center gap-2">
-                                              <span className="font-bold text-stone-900 text-sm">{fam.paxName}</span>
-                                              {entry.paxPerFamily.length > 1 && fam.family && (
-                                                <span className="text-[10px] font-extrabold text-stone-600 bg-stone-100 border border-stone-300 px-1.5 py-0.2 rounded font-mono">
-                                                  Family #{fam.family}
-                                                </span>
-                                              )}
-                                            </div>
-                                          ))}
-                                        </div>
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-stone-800 text-xs">
-                                        {entry.arrivalDate}
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-emerald-900 text-xs bg-emerald-50/70 border border-emerald-200/50 rounded">
-                                        {entry.arrivalTime || '—'}
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-stone-800 text-xs">
-                                        {entry.departureDate}
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-amber-900 text-xs bg-amber-50/70 border border-amber-200/50 rounded">
-                                        {entry.departureTime || '—'}
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        {entry.isTurnover ? (
-                                          <span
-                                            className="inline-flex items-center gap-1 font-black text-[10px] px-2.5 py-1 rounded-md bg-amber-200/90 text-amber-950 border border-amber-400 shadow-2xs whitespace-nowrap"
-                                            title="Same-day Turnover: Previous party checks out and arriving party checks in today"
-                                          >
-                                            <RefreshCw className="w-3 h-3 text-amber-800" />
-                                            <span>TURNOVER</span>
-                                          </span>
-                                        ) : (
-                                          <span className="text-stone-300 font-bold text-xs">—</span>
-                                        )}
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
+              ))}
 
               {/* Unallotted Arrivals */}
               {simpleArrivalsData.unallotted.length > 0 && (
@@ -3935,23 +3617,23 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
           {/* Simple Departure List Table (User requirement) */}
           {activeTab === 'departure_list' && (
             <div className="space-y-6">
-              {/* Saifee Hotel Departures */}
-              {(activeHotelFilter === 'ALL' || activeHotelFilter === 'Saifee') && (
-                <div className="space-y-4">
+              {/* One section per building */}
+              {simpleDeparturesData.sections.filter((b) => activeHotelFilter === 'ALL' || activeHotelFilter === b.building).map((b, i) => (
+                <div key={b.building} className={`space-y-4${i ? ' print:break-before-page' : ''}`}>
                   <div className="flex items-center justify-between bg-amber-900 text-white px-4 py-2.5 rounded-xl shadow-xs">
                     <div className="flex items-center gap-2">
                       <Building2 className="w-4 h-4 text-amber-200" />
                       <span className="font-black text-sm text-amber-100 tracking-wide">
-                        SAIFEE HOTEL (70 ROOMS) — DEPARTURES (CLUBBED TOUR ID WISE)
+                        {b.heading}
                       </span>
                     </div>
                     <div className="text-xs font-semibold text-amber-200">
-                      {simpleDeparturesData.saifeeTourGroups.length} Tours • {simpleDeparturesData.saifee.length} Rooms • {simpleDeparturesData.saifee.reduce((s, r) => s + r.rawReservations.length, 0)} Zaereen • {simpleDeparturesData.saifee.filter(r => r.isTurnover).length} Turnovers
+                      {b.tourGroups.length} Tours • {b.entries.length} Rooms • {b.entries.reduce((s, r) => s + r.rawReservations.length, 0)} Zaereen • {b.entries.filter(r => r.isTurnover).length} Turnovers
                     </div>
                   </div>
 
                   {(() => {
-                    const groups = simpleDeparturesData.saifeeTourGroups
+                    const groups = b.tourGroups
                       .map((g) => {
                         const displayedEntries = showOnlyTurnoversInSlip
                           ? g.entries.filter((e) => e.isTurnover)
@@ -3964,8 +3646,8 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       return (
                         <div className="p-8 text-center bg-white border border-stone-200 rounded-xl text-stone-400 italic text-xs">
                           {showOnlyTurnoversInSlip
-                            ? `No turnover rooms scheduled for Saifee Hotel on ${selectedDate}`
-                            : `No departures scheduled for Saifee Hotel on ${selectedDate}`}
+                            ? `No turnover rooms scheduled for ${b.heading} on ${selectedDate}`
+                            : `No departures scheduled for ${b.heading} on ${selectedDate}`}
                         </div>
                       );
                     }
@@ -4045,7 +3727,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                         </span>
                                       </td>
                                       <td className="py-2.5 px-3 text-center align-middle font-bold text-stone-700 text-xs">
-                                        Saifee Hotel
+                                        {b.heading}
                                       </td>
                                       <td className="py-2.5 px-3 text-center align-middle">
                                         <span className="font-mono text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded inline-block">
@@ -4074,6 +3756,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                               )}
                                             </div>
                                           ))}
+                                          {entry.roomNote && <div className="text-[11px] font-semibold text-stone-600">{entry.roomNote}</div>}
                                         </div>
                                       </td>
                                       <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-stone-800 text-xs">
@@ -4112,191 +3795,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                     );
                   })()}
                 </div>
-              )}
-
-              {/* Printable Page Break between Saifee and Burhani */}
-              {activeHotelFilter === 'ALL' && (
-                <div className="hidden print:block h-6 break-before-page" />
-              )}
-
-              {/* Burhani Hotel Departures */}
-              {(activeHotelFilter === 'ALL' || activeHotelFilter === 'Burhani') && (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between bg-amber-900 text-white px-4 py-2.5 rounded-xl shadow-xs">
-                    <div className="flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-amber-200" />
-                      <span className="font-black text-sm text-amber-100 tracking-wide">
-                        BURHANI HOTEL (44 ROOMS) — DEPARTURES (CLUBBED TOUR ID WISE)
-                      </span>
-                    </div>
-                    <div className="text-xs font-semibold text-amber-200">
-                      {simpleDeparturesData.burhaniTourGroups.length} Tours • {simpleDeparturesData.burhani.length} Rooms • {simpleDeparturesData.burhani.reduce((s, r) => s + r.rawReservations.length, 0)} Zaereen • {simpleDeparturesData.burhani.filter(r => r.isTurnover).length} Turnovers
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const groups = simpleDeparturesData.burhaniTourGroups
-                      .map((g) => {
-                        const displayedEntries = showOnlyTurnoversInSlip
-                          ? g.entries.filter((e) => e.isTurnover)
-                          : g.entries;
-                        return { ...g, displayedEntries };
-                      })
-                      .filter((g) => g.displayedEntries.length > 0);
-
-                    if (groups.length === 0) {
-                      return (
-                        <div className="p-8 text-center bg-white border border-stone-200 rounded-xl text-stone-400 italic text-xs">
-                          {showOnlyTurnoversInSlip
-                            ? `No turnover rooms scheduled for Burhani Hotel on ${selectedDate}`
-                            : `No departures scheduled for Burhani Hotel on ${selectedDate}`}
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div className="space-y-4">
-                        {groups.map((group, gIdx) => (
-                          <div
-                            key={gIdx}
-                            className="border border-stone-300 rounded-xl overflow-hidden bg-white shadow-2xs"
-                          >
-                            {/* Tour ID & Office Name Clubbed Subheader */}
-                            <div className="bg-stone-800 text-stone-100 px-4 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-stone-700">
-                              <div className="flex items-center gap-2.5">
-                                <span className="text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded">
-                                  Tour Group
-                                </span>
-                                <span className="font-mono font-bold text-sm text-white">
-                                  Tour ID: <span className="text-amber-300 font-black">{group.tourId}</span>
-                                </span>
-                                <span className="text-white/40 font-bold">•</span>
-                                <span className="text-xs text-white/90">
-                                  Office Name:{' '}
-                                  <span className="font-extrabold text-amber-200 bg-black/30 px-2 py-0.5 rounded border border-amber-300/30">
-                                    {group.officeName || '—'}
-                                  </span>
-                                </span>
-                              </div>
-                              <div className="text-[11px] font-semibold text-white/90 flex items-center gap-2">
-                                <span className="bg-black/30 px-2.5 py-0.5 rounded text-amber-200 font-mono font-bold">
-                                  {group.displayedEntries.length} Rooms (Sorted Room-Wise)
-                                </span>
-                                <span>•</span>
-                                <span>{group.totalPax} Zaereen</span>
-                                {group.totalTurnovers > 0 && (
-                                  <>
-                                    <span>•</span>
-                                    <span className="text-amber-300 font-bold bg-amber-950/80 px-2 py-0.5 rounded border border-amber-400/50">
-                                      {group.totalTurnovers} Turnovers
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-
-                            {/* Table sorted room-wise within this Tour ID */}
-                            <div className="overflow-x-auto">
-                              <table className="w-full text-left border-collapse">
-                                <thead>
-                                  <tr className="bg-stone-100 text-stone-800 text-[11px] font-extrabold uppercase tracking-wider border-b border-stone-300">
-                                    <th className="py-2.5 px-2.5 w-[7%] text-center">Room #</th>
-                                    <th className="py-2.5 px-2 w-[8%] text-center">Building</th>
-                                    <th className="py-2.5 px-2.5 w-[11%] text-center">Tour ID</th>
-                                    <th className="py-2.5 px-2.5 w-[13%] text-center">Office Name</th>
-                                    <th className="py-2.5 px-2 w-[6%] text-center">Family #</th>
-                                    <th className="py-2.5 px-3 w-[21%]">Name of Pax (1 per Family)</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Arrival Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Arrival Time</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Date</th>
-                                    <th className="py-2.5 px-2 w-[7%] text-center">Departure Point & Time</th>
-                                    <th className="py-2.5 px-2 w-[6%] text-center">Turnover</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-stone-200 text-xs">
-                                  {group.displayedEntries.map((entry, idx) => (
-                                    <tr
-                                      key={idx}
-                                      className={`transition ${
-                                        entry.isTurnover
-                                          ? 'bg-amber-50/80 hover:bg-amber-100/80 border-l-4 border-l-amber-500'
-                                          : 'hover:bg-amber-50/40'
-                                      }`}
-                                    >
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="font-mono font-black text-sm text-amber-950 bg-amber-50 border border-amber-300 px-2.5 py-1 rounded-lg inline-block">
-                                          Room {entry.roomNumber}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle font-bold text-stone-700 text-xs">
-                                        Burhani Hotel
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="font-mono text-xs font-bold text-indigo-900 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded inline-block">
-                                          {entry.tourIdDisplay || group.tourId || '—'}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="text-xs font-semibold text-stone-800 bg-stone-50 border border-stone-200 px-2 py-0.5 rounded inline-block">
-                                          {entry.officeNameDisplay || group.officeName || '—'}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        <span className="font-mono text-xs font-bold text-stone-800 bg-stone-100 border border-stone-300 px-2 py-0.5 rounded inline-block">
-                                          {entry.familyNumberDisplay || '—'}
-                                        </span>
-                                      </td>
-                                      <td className="py-2.5 px-4 align-middle">
-                                        <div className="space-y-1">
-                                          {entry.paxPerFamily.map((fam, fIdx) => (
-                                            <div key={fIdx} className="flex items-center gap-2">
-                                              <span className="font-bold text-stone-900 text-sm">{fam.paxName}</span>
-                                              {entry.paxPerFamily.length > 1 && fam.family && (
-                                                <span className="text-[10px] font-extrabold text-stone-600 bg-stone-100 border border-stone-300 px-1.5 py-0.2 rounded font-mono">
-                                                  Family #{fam.family}
-                                                </span>
-                                              )}
-                                            </div>
-                                          ))}
-                                        </div>
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-stone-800 text-xs">
-                                        {entry.arrivalDate}
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-emerald-900 text-xs bg-emerald-50/70 border border-emerald-200/50 rounded">
-                                        {entry.arrivalTime || '—'}
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-stone-800 text-xs">
-                                        {entry.departureDate}
-                                      </td>
-                                      <td className="py-2.5 px-2 text-center align-middle font-mono font-bold text-amber-900 text-xs bg-amber-50/70 border border-amber-200/50 rounded">
-                                        {entry.departureTime || '—'}
-                                      </td>
-                                      <td className="py-2.5 px-3 text-center align-middle">
-                                        {entry.isTurnover ? (
-                                          <span
-                                            className="inline-flex items-center gap-1 font-black text-[10px] px-2.5 py-1 rounded-md bg-amber-200/90 text-amber-950 border border-amber-400 shadow-2xs whitespace-nowrap"
-                                            title="Same-day Turnover: Departing party checks out and arriving party checks in today"
-                                          >
-                                            <RefreshCw className="w-3 h-3 text-amber-800" />
-                                            <span>TURNOVER</span>
-                                          </span>
-                                        ) : (
-                                          <span className="text-stone-300 font-bold text-xs">—</span>
-                                        )}
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
+              ))}
 
               {/* Unallotted Departures */}
               {simpleDeparturesData.unallotted.length > 0 && (
@@ -4519,7 +4018,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                   {item.room.roomNumber}
                                 </div>
                                 <div className="text-xs font-black text-stone-900">
-                                  {item.room.building} Hotel
+                                  {faizHeading(item.room.building)}
                                 </div>
                                 <div className="text-[10px] text-stone-600 font-semibold">
                                   {item.room.floorLabel || `Floor ${item.room.floor}`}
@@ -4774,7 +4273,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                             onClick={() => setShowOnlyActiveRooms(false)}
                             className="mt-3 text-xs text-brand-700 font-bold underline hover:text-stone-900"
                           >
-                            View All 114 Hotel Rooms
+                            View all {safeRooms.length} rooms
                           </button>
                         </td>
                       </tr>
@@ -4790,7 +4289,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
           {/* ============================================================ */}
           {(() => {
             const renderArrivalsTable = (
-              groups: typeof saifeeArrivalsGroupedByTour,
+              groups: typeof allArrivalsGroupedByTour,
               flatList: Reservation[],
               hotelName: string
             ) => {
@@ -4798,7 +4297,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 if (groups.length === 0) {
                   return (
                     <div className="py-4 text-center text-stone-400 italic bg-stone-50 rounded-lg border border-stone-200 text-xs">
-                      No arrivals scheduled for {hotelName} Hotel on {selectedDate}
+                      No arrivals scheduled for {hotelName} on {selectedDate}
                     </div>
                   );
                 }
@@ -4970,7 +4469,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       ) : (
                         <tr>
                           <td colSpan={10} className="py-3 text-center text-stone-400 italic">
-                            No arrivals scheduled for {hotelName} Hotel on {selectedDate}
+                            No arrivals scheduled for {hotelName} on {selectedDate}
                           </td>
                         </tr>
                       )}
@@ -4981,7 +4480,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
             };
 
             const renderDeparturesTable = (
-              groups: typeof saifeeDeparturesGroupedByTour,
+              groups: typeof allDeparturesGroupedByTour,
               flatList: Reservation[],
               hotelName: string
             ) => {
@@ -4989,7 +4488,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                 if (groups.length === 0) {
                   return (
                     <div className="py-4 text-center text-stone-400 italic bg-stone-50 rounded-lg border border-stone-200 text-xs">
-                      No departures scheduled for {hotelName} Hotel on {selectedDate}
+                      No departures scheduled for {hotelName} on {selectedDate}
                     </div>
                   );
                 }
@@ -5147,7 +4646,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       ) : (
                         <tr>
                           <td colSpan={9} className="py-3 text-center text-stone-400 italic">
-                            No departures scheduled for {hotelName} Hotel on {selectedDate}
+                            No departures scheduled for {hotelName} on {selectedDate}
                           </td>
                         </tr>
                       )}
@@ -5178,28 +4677,23 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                             type="button"
                             onClick={() => handleDownloadRosterPdf(activeHotelFilter)}
                             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-gold-200 hover:bg-brand-800 transition cursor-pointer"
-                            title={`Download Tour Roster PDF (${activeHotelFilter === 'ALL' ? 'Joined Bifurcated' : activeHotelFilter})`}
+                            title={`Download Tour Roster PDF (${activeHotelFilter === 'ALL' ? 'every building' : faizHeading(activeHotelFilter)})`}
                           >
                             <Download className="w-3.5 h-3.5 text-gold-200" />
-                            <span>Download Roster PDF ({activeHotelFilter === 'ALL' ? 'Joined' : activeHotelFilter})</span>
+                            <span>Download Roster PDF ({activeHotelFilter === 'ALL' ? 'all' : faizHeading(activeHotelFilter)})</span>
                           </button>
                           <div className="h-3.5 w-px bg-gold-400/40 my-auto" />
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadRosterPdf('Saifee')}
-                            className="px-2.5 py-1 text-xs font-semibold text-emerald-100 hover:text-white hover:bg-emerald-800/60 rounded-md transition cursor-pointer"
-                            title="Print Saifee Hotel Roster PDF Separately"
-                          >
-                            Saifee
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadRosterPdf('Burhani')}
-                            className="px-2.5 py-1 text-xs font-semibold text-emerald-100 hover:text-white hover:bg-emerald-800/60 rounded-md transition cursor-pointer"
-                            title="Print Burhani Hotel Roster PDF Separately"
-                          >
-                            Burhani
-                          </button>
+                          {buildings.map((b) => (
+                            <button
+                              key={b}
+                              type="button"
+                              onClick={() => handleDownloadRosterPdf(b)}
+                              className="px-2.5 py-1 text-xs font-semibold text-emerald-100 hover:text-white hover:bg-emerald-800/60 rounded-md transition cursor-pointer"
+                              title={`Roster PDF for ${faizHeading(b)}`}
+                            >
+                              {faizHeading(b)}
+                            </button>
+                          ))}
                         </div>
                       </div>
                     </div>
@@ -5220,34 +4714,29 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                   type="button"
                                   onClick={() => handleDownloadRosterPdf('ALL')}
                                   className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-bold bg-gold-200 hover:bg-gold-300 text-brand-700 shadow-2xs transition cursor-pointer"
-                                  title={`Download Tour Roster PDF with Saifee and Burhani bifurcated on separate pages for ${selectedDate}`}
+                                  title={`Download Tour Roster PDF with every building on its own page for ${selectedDate}`}
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                   <span>Download Joined Roster PDF</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDownloadRosterPdf('Saifee')}
-                                  className="px-2 py-1 text-xs font-bold text-white hover:bg-emerald-700 rounded transition cursor-pointer"
-                                  title="Print Saifee Hotel Roster Separately"
-                                >
-                                  Saifee ({saifeeArrivals.length})
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDownloadRosterPdf('Burhani')}
-                                  className="px-2 py-1 text-xs font-bold text-white hover:bg-emerald-700 rounded transition cursor-pointer"
-                                  title="Print Burhani Hotel Roster Separately"
-                                >
-                                  Burhani ({burhaniArrivals.length})
-                                </button>
+                                {buildings.map((b) => (
+                                  <button
+                                    key={b}
+                                    type="button"
+                                    onClick={() => handleDownloadRosterPdf(b)}
+                                    className="px-2 py-1 text-xs font-bold text-white hover:bg-emerald-700 rounded transition cursor-pointer"
+                                    title={`Roster PDF for ${faizHeading(b)}`}
+                                  >
+                                    {faizHeading(b)} ({inBuilding(arrivalsOnDate, b).length})
+                                  </button>
+                                ))}
                               </div>
                               <span className="text-xs text-emerald-200 font-medium">
                                 Sorted by Arrival Time
                               </span>
                             </div>
                           </div>
-                          {renderArrivalsTable(allArrivalsGroupedByTour, arrivalsOnDate, 'All Hotels')}
+                          {renderArrivalsTable(allArrivalsGroupedByTour, arrivalsOnDate, 'any building')}
                         </div>
 
                         {/* All Departures */}
@@ -5261,98 +4750,54 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                               Date: {selectedDate} • Sorted by Departure Time
                             </span>
                           </div>
-                          {renderDeparturesTable(allDeparturesGroupedByTour, departuresOnDate, 'All Hotels')}
+                          {renderDeparturesTable(allDeparturesGroupedByTour, departuresOnDate, 'any building')}
                         </div>
                       </div>
                     )}
 
-                    {/* Saifee Hotel Section */}
-                    {activeHotelFilter === 'Saifee' && (
-                      <div className="space-y-3">
+                    {/* One building */}
+                    {roster.filter((b) => b.building === activeHotelFilter).map((b) => (
+                      <div key={b.building} className="space-y-3">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-brand-700/10 border border-brand-700/30 px-3 py-2 rounded-lg">
                           <div className="flex items-center gap-2 font-bold text-sm text-brand-700">
                             <Building2 className="w-4 h-4 text-brand-700" />
-                            <span>SAIFEE HOTEL — DAILY ROSTER ({selectedDate})</span>
+                            <span>{b.heading} — Daily roster ({selectedDate})</span>
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => handleDownloadRosterPdf('Saifee')}
+                              onClick={() => handleDownloadRosterPdf(b.building)}
                               className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-bold bg-brand-700 hover:bg-brand-800 text-white shadow-2xs transition cursor-pointer"
-                              title={`Download separate PDF for Saifee Hotel Roster on ${selectedDate}`}
+                              title={`Download separate PDF for the ${b.heading} roster on ${selectedDate}`}
                             >
                               <Download className="w-3.5 h-3.5" />
-                              <span>Download Saifee Roster PDF</span>
+                              <span>Download {b.heading} roster PDF</span>
                             </button>
                             <span className="text-xs font-semibold text-brand-700">
-                              {saifeeArrivals.length} Arrivals • {saifeeDepartures.length} Departures
+                              {b.arrivals.length} Arrivals • {b.departures.length} Departures
                             </span>
                           </div>
                         </div>
 
-                        {/* Saifee Arrivals */}
+                        {/* Arrivals */}
                         <div>
                           <h4 className="text-xs font-bold text-emerald-800 mb-2 flex items-center gap-1.5">
                             <LogIn className="w-3.5 h-3.5" />
-                            <span>Saifee Arrivals ({saifeeArrivals.length} Zaereen {rosterGroupByTour ? `• Grouped across ${saifeeArrivalsGroupedByTour.length} Tours` : ''})</span>
+                            <span>{b.heading} Arrivals ({b.arrivals.length} Zaereen {rosterGroupByTour ? `• Grouped across ${b.arrivalGroups.length} Tours` : ''})</span>
                           </h4>
-                          {renderArrivalsTable(saifeeArrivalsGroupedByTour, saifeeArrivals, 'Saifee')}
+                          {renderArrivalsTable(b.arrivalGroups, b.arrivals, b.heading)}
                         </div>
 
-                        {/* Saifee Departures */}
+                        {/* Departures */}
                         <div>
                           <h4 className="text-xs font-bold text-stone-800 mb-2 flex items-center gap-1.5">
                             <LogOut className="w-3.5 h-3.5 text-stone-600" />
-                            <span>Saifee Departures ({saifeeDepartures.length} Zaereen {rosterGroupByTour ? `• Grouped across ${saifeeDeparturesGroupedByTour.length} Tours` : ''})</span>
+                            <span>{b.heading} Departures ({b.departures.length} Zaereen {rosterGroupByTour ? `• Grouped across ${b.departureGroups.length} Tours` : ''})</span>
                           </h4>
-                          {renderDeparturesTable(saifeeDeparturesGroupedByTour, saifeeDepartures, 'Saifee')}
+                          {renderDeparturesTable(b.departureGroups, b.departures, b.heading)}
                         </div>
                       </div>
-                    )}
-
-                    {/* Burhani Hotel Section */}
-                    {activeHotelFilter === 'Burhani' && (
-                      <div className="space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-brand-700/10 border border-brand-700/30 px-3 py-2 rounded-lg">
-                          <div className="flex items-center gap-2 font-bold text-sm text-brand-700">
-                            <Building2 className="w-4 h-4 text-brand-700" />
-                            <span>BURHANI HOTEL — DAILY ROSTER ({selectedDate})</span>
-                          </div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadRosterPdf('Burhani')}
-                              className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-bold bg-brand-700 hover:bg-brand-800 text-white shadow-2xs transition cursor-pointer"
-                              title={`Download separate PDF for Burhani Hotel Roster on ${selectedDate}`}
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Download Burhani Roster PDF</span>
-                            </button>
-                            <span className="text-xs font-semibold text-brand-700">
-                              {burhaniArrivals.length} Arrivals • {burhaniDepartures.length} Departures
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Burhani Arrivals */}
-                        <div>
-                          <h4 className="text-xs font-bold text-stone-800 mb-2 flex items-center gap-1.5">
-                            <LogIn className="w-3.5 h-3.5 text-stone-600" />
-                            <span>Burhani Arrivals ({burhaniArrivals.length} Zaereen {rosterGroupByTour ? `• Grouped across ${burhaniArrivalsGroupedByTour.length} Tours` : ''})</span>
-                          </h4>
-                          {renderArrivalsTable(burhaniArrivalsGroupedByTour, burhaniArrivals, 'Burhani')}
-                        </div>
-
-                        {/* Burhani Departures */}
-                        <div>
-                          <h4 className="text-xs font-bold text-stone-800 mb-2 flex items-center gap-1.5">
-                            <LogOut className="w-3.5 h-3.5 text-stone-600" />
-                            <span>Burhani Departures ({burhaniDepartures.length} Zaereen {rosterGroupByTour ? `• Grouped across ${burhaniDeparturesGroupedByTour.length} Tours` : ''})</span>
-                          </h4>
-                          {renderDeparturesTable(burhaniDeparturesGroupedByTour, burhaniDepartures, 'Burhani')}
-                        </div>
-                      </div>
-                    )}
+                    ))}
                   </div>
                 )}
               </>
@@ -5407,28 +4852,23 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                       type="button"
                       onClick={() => handleDownloadWorkerPdf(activeHotelFilter)}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white hover:bg-amber-900 transition cursor-pointer"
-                      title={`Download Worker Room Operations PDF (${activeHotelFilter === 'ALL' ? 'Joined' : activeHotelFilter})`}
+                      title={`Download Worker Room Operations PDF (${activeHotelFilter === 'ALL' ? 'all' : faizHeading(activeHotelFilter)})`}
                     >
                       <Download className="w-3.5 h-3.5 text-gold-200" />
-                      <span>Download Worker PDF ({activeHotelFilter === 'ALL' ? 'Joined' : activeHotelFilter})</span>
+                      <span>Download Worker PDF ({activeHotelFilter === 'ALL' ? 'all' : faizHeading(activeHotelFilter)})</span>
                     </button>
                     <div className="h-3.5 w-px bg-amber-600 my-auto" />
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadWorkerPdf('Saifee')}
-                      className="px-2.5 py-1 text-xs font-semibold text-amber-100 hover:text-white hover:bg-amber-900 rounded-md transition cursor-pointer"
-                      title="Print Saifee Hotel Worker Sheet PDF Separately"
-                    >
-                      Saifee
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadWorkerPdf('Burhani')}
-                      className="px-2.5 py-1 text-xs font-semibold text-amber-100 hover:text-white hover:bg-amber-900 rounded-md transition cursor-pointer"
-                      title="Print Burhani Hotel Worker Sheet PDF Separately"
-                    >
-                      Burhani
-                    </button>
+                    {buildings.map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => handleDownloadWorkerPdf(b)}
+                        className="px-2.5 py-1 text-xs font-semibold text-amber-100 hover:text-white hover:bg-amber-900 rounded-md transition cursor-pointer"
+                        title={`Worker sheet PDF for ${faizHeading(b)}`}
+                      >
+                        {faizHeading(b)}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -5547,7 +4987,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     Room {roomItem.roomNumber}
                                   </div>
                                   <div className="text-[11px] font-semibold text-stone-700 mt-1">
-                                    {roomItem.building} Hotel • Fl {roomItem.floor}
+                                    {faizHeading(roomItem.building)} • Fl {roomItem.floor}
                                   </div>
                                 </td>
                                 <td className="py-3 px-3 align-top">
@@ -5720,7 +5160,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                             Room {roomItem.roomNumber}
                                           </div>
                                           <div className="text-[11px] font-semibold text-stone-700 mt-1">
-                                            {roomItem.building} Hotel • Fl {roomItem.floor}
+                                            {faizHeading(roomItem.building)} • Fl {roomItem.floor}
                                           </div>
                                         </td>
 
@@ -5872,22 +5312,17 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                     >
                       All Hotels
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPortalUploadPdf('Saifee')}
-                      className="px-2 py-1 text-xs font-semibold text-blue-100 hover:text-white hover:bg-blue-900 rounded-md transition cursor-pointer"
-                      title="Download Saifee Hotel Portal Upload PDF"
-                    >
-                      Saifee
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadPortalUploadPdf('Burhani')}
-                      className="px-2 py-1 text-xs font-semibold text-blue-100 hover:text-white hover:bg-blue-900 rounded-md transition cursor-pointer"
-                      title="Download Burhani Hotel Portal Upload PDF"
-                    >
-                      Burhani
-                    </button>
+                    {buildings.map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => handleDownloadPortalUploadPdf(b)}
+                        className="px-2 py-1 text-xs font-semibold text-blue-100 hover:text-white hover:bg-blue-900 rounded-md transition cursor-pointer"
+                        title={`Portal upload PDF for ${faizHeading(b)}`}
+                      >
+                        {faizHeading(b)}
+                      </button>
+                    ))}
                     <button
                       type="button"
                       onClick={() => handleDownloadPortalUploadPdf('unallotted')}
@@ -5970,28 +5405,20 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                   >
                     All Hotels ({portalScopeCount.all})
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setPortalHotelFilter('Saifee')}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer ${
-                      portalHotelFilter === 'Saifee'
-                        ? 'bg-brand-700 text-white shadow-2xs'
-                        : 'bg-white text-stone-700 border border-stone-300 hover:bg-stone-50'
-                    }`}
-                  >
-                    Saifee ({portalScopeCount.saifee})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPortalHotelFilter('Burhani')}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer ${
-                      portalHotelFilter === 'Burhani'
-                        ? 'bg-brand-700 text-white shadow-2xs'
-                        : 'bg-white text-stone-700 border border-stone-300 hover:bg-stone-50'
-                    }`}
-                  >
-                    Burhani ({portalScopeCount.burhani})
-                  </button>
+                  {buildings.map((b) => (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => setPortalHotelFilter(b)}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer ${
+                        portalHotelFilter === b
+                          ? 'bg-brand-700 text-white shadow-2xs'
+                          : 'bg-white text-stone-700 border border-stone-300 hover:bg-stone-50'
+                      }`}
+                    >
+                      {faizHeading(b)} ({portalScopeCount.byBuilding.get(b) ?? 0})
+                    </button>
+                  ))}
                   <button
                     type="button"
                     onClick={() => setPortalHotelFilter('unallotted')}
@@ -6159,7 +5586,7 @@ export const ReceptionDailySlipModal: React.FC<ReceptionDailySlipModalProps> = (
                                     {r.roomNumber ? (
                                       <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-950 font-bold text-xs">
                                         <BedDouble className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
-                                        <span>Room {r.roomNumber} ({r.building} Hotel)</span>
+                                        <span>{stayRooms(r).length > 1 ? roomsText(r) : `Room ${r.roomNumber} (${faizHeading(r.building)})`}</span>
                                       </div>
                                     ) : (
                                       <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-amber-100 border border-amber-300 text-amber-950 font-bold text-[11px]">

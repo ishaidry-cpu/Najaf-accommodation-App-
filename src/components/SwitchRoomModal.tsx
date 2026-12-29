@@ -4,16 +4,20 @@ import { Room, Reservation } from '../types';
 import { departurePoint } from '../services/stayTimes';
 import {
   getRoomBookingsForDuration,
-  countEffectivePax,
   isInfant,
   getDistinctBuildings,
   getRoomBedCount,
+  peakPax,
 } from '../services/storage';
+import {
+  moveToRoom, nightCount, nightsText, nightsWithin, roomOn, roomsDuring, roomText, sameRoom, shortDay, stayRooms, type RoomNights,
+} from '../services/roomPeriods';
 import {
   btn,
   chip,
   field,
   fieldLabel,
+  fieldSm,
   panel,
   modalScrim,
   modalCard,
@@ -80,6 +84,7 @@ interface SwitchRoomModalProps {
     options: {
       swapWithExistingOccupants: boolean;
       reason?: string;
+      nights?: RoomNights;
     }
   ) => void;
 }
@@ -107,12 +112,12 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
   const [floorFilter, setFloorFilter] = useState<string>('ALL');
   const [availabilityFilter, setAvailabilityFilter] = useState<'vacant_first' | 'vacant_only' | 'all'>('vacant_first');
   const [reason, setReason] = useState<string>('');
-  const [pendingConfirm, setPendingConfirm] = useState<{
-    room: Room;
-    isSwap: boolean;
-    targetOccupants: Reservation[];
-    warningText?: string;
-  } | null>(null);
+  const [choice, setChoice] = useState<{ room: Room; isSwap: boolean } | null>(null);
+  // The nights to change: from the night of `from` until they leave on `to`.
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  /** Set while one of the stay's saved room dates is being moved: the date being edited. */
+  const [movingDate, setMovingDate] = useState<number | null>(null);
 
   const primary = target?.reservations[0] || null;
 
@@ -139,7 +144,15 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
     setFloorFilter('ALL');
     setAvailabilityFilter('vacant_first');
     setReason('');
-    setPendingConfirm(null);
+    setChoice(null);
+    setMovingDate(null);
+    // A guest already staying changes room from tonight; their earlier nights stay on record. Otherwise the whole
+    // stay. Either way only up to their next room change, if they have one.
+    const rooms = stayRooms(target.reservations[0]);
+    const today = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+    const start = rooms[0].from < today && today < rooms[rooms.length - 1].to ? today : rooms[0].from;
+    setFrom(start);
+    setTo(roomOn(target.reservations[0], start).to);
     if (target.initialScope) {
       setScope(target.initialScope);
     } else if (target.reservations.length > 1 || familyGroup.length > 1) {
@@ -182,8 +195,14 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
     ? primary.departureDate || primary.departureDateTime || primary.rawDepartureStr || ''
     : '';
 
-  const currentBuilding = primary?.building || '';
-  const currentRoom = primary?.roomNumber || '';
+  // Blank ends mean the stay's own arrival and departure, so family members with other dates keep theirs.
+  const nights = useMemo<RoomNights>(
+    () => ({ from: from > arrivalDate.slice(0, 10) ? from : '', to: to < departureDate.slice(0, 10) ? to : '' }),
+    [from, to, arrivalDate, departureDate]
+  );
+  const roomsNow = useMemo(() => (primary ? roomsDuring(primary, nights) : []), [primary, nights]);
+  const currentBuilding = roomsNow[0]?.building || '';
+  const currentRoom = roomsNow[0]?.roomNumber || '';
   const hasCurrentRoom = Boolean(currentRoom && currentRoom.trim() !== '');
 
   const requestedPax = useMemo(() => {
@@ -203,17 +222,15 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
       const occupants = getRoomBookingsForDuration(
         room.building,
         room.roomNumber,
-        arrivalDate,
-        departureDate,
+        from,
+        to,
         poolExcludingSource
       );
-      const currentOccupancy = countEffectivePax(occupants);
+      const currentOccupancy = peakPax(occupants, from);
       const remainingSlots = Math.max(0, maxCap - currentOccupancy);
 
       const isSameAsCurrent =
-        hasCurrentRoom &&
-        room.building.trim().toLowerCase() === currentBuilding.trim().toLowerCase() &&
-        room.roomNumber.trim().toLowerCase() === currentRoom.trim().toLowerCase();
+        hasCurrentRoom && roomsNow.every((p) => sameRoom(p, room));
 
       const isBlocked = room.status === 'blocked';
       const isVacant = !isBlocked && occupants.length === 0;
@@ -238,11 +255,10 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
     rooms,
     allReservations,
     sourceIdsSet,
-    arrivalDate,
-    departureDate,
+    from,
+    to,
     hasCurrentRoom,
-    currentBuilding,
-    currentRoom,
+    roomsNow,
     requestedPax,
   ]);
 
@@ -306,63 +322,66 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
 
   type RoomItem = (typeof evaluatedRooms)[number];
 
+  const wholeStay = nightsWithin(primary, {})!;
+  const datesOk = !!nightsWithin(primary, { from, to });
+  const pickNights = (nextFrom: string, nextTo: string) => {
+    setFrom(nextFrom);
+    setTo(nextTo);
+    if (movingDate !== null) setChoice(null);
+    setMovingDate(null);
+  };
+  const savedRooms = stayRooms(primary);
+  /** Moves the date between two of the stay's rooms: the room that grows takes the nights in between. */
+  const moveRoomDate = (index: number, date: string) => {
+    const old = savedRooms[index].from;
+    if (!date || date === old || date <= savedRooms[index - 1].from || date >= savedRooms[index].to) {
+      if (date) pickNights(old, savedRooms[index].to);
+      return;
+    }
+    const grows = date > old ? savedRooms[index - 1] : savedRooms[index];
+    const span = date > old ? { from: old, to: date } : { from: date, to: old };
+    const room = rooms.find((r) => sameRoom(r, grows));
+    if (!room) return;
+    setFrom(span.from);
+    setTo(span.to);
+    setMode('move');
+    setMovingDate(index);
+    setChoice({ room, isSwap: false });
+  };
+
   const canSwitchGroup = familyGroup.length > 1 || target.reservations.length > 1;
   const occupiedRoomCountForSwap = evaluatedRooms.filter((r) => !r.isSameAsCurrent && !r.isBlocked && r.occupants.length > 0).length;
 
-  // Choosing a room only marks it. The footer button carries the move out, through executePending.
-  const handleChooseMoveRoom = (item: RoomItem) => {
+  // Choosing a room only marks it, and it stays chosen while the dates change. The footer button carries it out.
+  const chosenItem = choice ? evaluatedRooms.find((r) => r.room.id === choice.room.id && !r.isSameAsCurrent) || null : null;
+  const moveWarning = (item: RoomItem): string | undefined => {
     if (item.isBlocked) {
-      setPendingConfirm({
-        room: item.room,
-        isSwap: false,
-        targetOccupants: item.occupants,
-        warningText: `Room ${item.room.roomNumber} (${item.room.building}) is marked blocked (${item.room.blockedReason || 'Maintenance'}). Confirm only if you want to override the block and move here.`,
-      });
-      return;
+      return `Room ${item.room.roomNumber} (${item.room.building}) is marked blocked (${item.room.blockedReason || 'Maintenance'}). Confirm only if you want to override the block and move here.`;
     }
-
-    if (!item.canFitInRemaining) {
-      const occNames = item.occupants.map((o) => o.applicantName).slice(0, 3).join(', ');
-      setPendingConfirm({
-        room: item.room,
-        isSwap: false,
-        targetOccupants: item.occupants,
-        warningText:
-          item.occupants.length > 0
-            ? `Room ${item.room.roomNumber} (${item.room.building}) already has ${item.currentOccupancy} of ${item.maxCap} beds taken (${occNames}). Move in alongside them anyway, or use Swap rooms to exchange rooms.`
-            : `Room ${item.room.roomNumber} (${item.room.building}) sleeps ${item.maxCap} at most, and this move needs ${requestedPax} beds.`,
-      });
-      return;
-    }
-
-    // Clean move: same call as before (no swap, no warning), made when the footer button is pressed.
-    setPendingConfirm({
-      room: item.room,
-      isSwap: false,
-      targetOccupants: item.occupants,
-    });
+    if (item.canFitInRemaining) return undefined;
+    if (!item.occupants.length) return `Room ${item.room.roomNumber} (${item.room.building}) sleeps ${item.maxCap} at most, and this move needs ${requestedPax} beds.`;
+    const occNames = item.occupants.map((o) => o.applicantName).slice(0, 3).join(', ');
+    return `Room ${item.room.roomNumber} (${item.room.building}) already has ${item.currentOccupancy} of ${item.maxCap} beds taken (${occNames}). Move in alongside them anyway, or use Swap rooms to exchange rooms.`;
   };
-
-  const handleChooseSwapRoom = (item: RoomItem) => {
-    setPendingConfirm({
-      room: item.room,
-      isSwap: true,
-      targetOccupants: item.occupants,
-    });
-  };
+  const chosen = choice && chosenItem && datesOk && (!choice.isSwap || chosenItem.occupants.length > 0)
+    ? { room: chosenItem.room, isSwap: choice.isSwap, targetOccupants: chosenItem.occupants, warningText: choice.isSwap ? undefined : moveWarning(chosenItem) }
+    : null;
+  /** The stay's rooms as they will be once the choice is saved. */
+  const plannedRooms = chosen && !chosen.isSwap ? stayRooms(moveToRoom(primary, chosen.room, nights)) : savedRooms;
 
   const executePending = () => {
-    if (!pendingConfirm) return;
+    if (!chosen) return;
     onConfirmSwitch(
       activeSourceList.map((r) => r.id),
-      pendingConfirm.room.building,
-      pendingConfirm.room.roomNumber,
+      chosen.room.building,
+      chosen.room.roomNumber,
       {
-        swapWithExistingOccupants: pendingConfirm.isSwap,
+        swapWithExistingOccupants: chosen.isSwap,
         reason: reason.trim() || undefined,
+        nights,
       }
     );
-    setPendingConfirm(null);
+    setChoice(null);
     onClose();
   };
 
@@ -379,8 +398,6 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
     return { tone: 'bad', label: item.remainingSlots === 0 ? 'Full' : 'Not enough beds' };
   };
 
-  const chosen = pendingConfirm;
-  const chosenItem = chosen ? evaluatedRooms.find((r) => r.room.id === chosen.room.id) || null : null;
   const currentItem = evaluatedRooms.find((r) => r.isSameAsCurrent) || null;
   const staying = currentItem ? currentItem.occupants : [];
   const movingCount = activeSourceList.length;
@@ -390,21 +407,18 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
   const elsewhere = Array.from(
     new Set(
       activeSourceList
-        .filter(
-          (r) =>
-            r.roomNumber &&
-            String(r.roomNumber).trim() !== '' &&
-            (String(r.roomNumber).trim().toLowerCase() !== currentRoom.trim().toLowerCase() ||
-              String(r.building || '').trim().toLowerCase() !== currentBuilding.trim().toLowerCase())
-        )
-        .map((r) => `${r.building} ${r.roomNumber}`)
+        .flatMap((r) => roomsDuring(r, nights))
+        .filter((p) => p.roomNumber && !sameRoom(p, { building: currentBuilding, roomNumber: currentRoom }))
+        .map(roomText)
     )
   );
 
   const confirmLabel = !chosen
     ? mode === 'swap'
       ? 'Swap rooms'
-      : 'Move to room'
+      : 'Change room'
+    : movingDate !== null
+    ? 'Save dates'
     : chosen.isSwap
     ? `Swap with room ${chosen.room.roomNumber}`
     : chosenItem?.isBlocked
@@ -412,8 +426,8 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
     : chosen.warningText
     ? `Force move to room ${chosen.room.roomNumber}`
     : chosen.targetOccupants.length > 0
-    ? `Move and share room ${chosen.room.roomNumber}`
-    : `Move to room ${chosen.room.roomNumber}`;
+    ? `Change and share room ${chosen.room.roomNumber}`
+    : `Change to room ${chosen.room.roomNumber}`;
 
   return (
     <div className={modalScrim}>
@@ -426,7 +440,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
         <div className={modalHeader}>
           <div className="min-w-0">
             <h3 id="switch-room-title" className={modalTitle}>
-              Switch room
+              Change room
             </h3>
             <p className="mt-1 text-sm text-stone-600">
               {movers}
@@ -445,7 +459,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
               </span>
             </p>
           </div>
-          <button type="button" onClick={onClose} className={`${modalClose} max-sm:w-10 max-sm:h-10`} aria-label="Close switch room dialog">
+          <button type="button" onClick={onClose} className={`${modalClose} max-sm:w-10 max-sm:h-10`} aria-label="Close change room dialog">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -504,7 +518,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                   {chosen && (
                     <button
                       type="button"
-                      onClick={() => setPendingConfirm(null)}
+                      onClick={() => setChoice(null)}
                       aria-label="Clear the chosen room"
                       className="-mt-1.5 -mr-2 w-8 h-8 max-sm:w-10 max-sm:h-10 shrink-0 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 hover:bg-brand-100 cursor-pointer"
                     >
@@ -557,7 +571,91 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
 
           <div className="lg:flex-1 lg:min-h-0 lg:flex">
             {/* How to move */}
-            <aside className="lg:w-[304px] lg:shrink-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-stone-200 px-5 sm:px-6 lg:pr-5 py-4 space-y-4">
+            <aside className="lg:w-[320px] lg:shrink-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-stone-200 px-5 sm:px-6 lg:pr-5 py-4 space-y-4">
+              {/* Which nights: the whole stay unless a later From or an earlier To is chosen */}
+              {wholeStay.from < wholeStay.to && (
+                <div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor="switch-from" className={fieldLabel}>From</label>
+                      <input
+                        id="switch-from"
+                        type="date"
+                        value={from}
+                        min={wholeStay.from}
+                        max={wholeStay.to}
+                        aria-describedby="switch-nights"
+                        aria-invalid={!datesOk}
+                        onChange={(e) => {
+                          const date = e.target.value;
+                          // Up to the next room change, or departure.
+                          pickNights(date, date && date < wholeStay.to ? roomOn(primary, date).to : to);
+                        }}
+                        className={`${field} px-2 tabular-nums`}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="switch-to" className={fieldLabel}>To</label>
+                      <input
+                        id="switch-to"
+                        type="date"
+                        value={to}
+                        min={from || wholeStay.from}
+                        max={wholeStay.to}
+                        aria-describedby="switch-nights"
+                        aria-invalid={!datesOk}
+                        onChange={(e) => pickNights(from, e.target.value)}
+                        className={`${field} px-2 tabular-nums`}
+                      />
+                    </div>
+                  </div>
+                  <p id="switch-nights" className={`mt-1.5 text-xs tabular-nums ${datesOk ? 'text-stone-600' : 'text-rose-700'}`}>
+                    {!datesOk
+                      ? `Choose dates within the stay, ${nightsText(wholeStay)}.`
+                      : !nights.from && !nights.to
+                      ? `The whole stay, ${nightCount(wholeStay)} night${nightCount(wholeStay) === 1 ? '' : 's'}. For a change during the stay, set From to that day.`
+                      : `${nightCount({ from, to })} of ${nightCount(wholeStay)} nights, first night ${shortDay(from)}. The other nights keep their room.`}
+                  </p>
+                </div>
+              )}
+
+              {/* The stay's rooms by date, as they will be saved */}
+              {plannedRooms.length > 1 && (
+                <div>
+                  <p className={fieldLabel}>
+                    Rooms for this stay{activeSourceList.length > 1 ? <span className="font-normal text-stone-500"> ({primary.applicantName})</span> : null}
+                  </p>
+                  <ul className={`${panel} divide-y divide-stone-200 px-3`}>
+                    {plannedRooms.map((p, i) => {
+                      // A saved change date can be moved here; a new one is set with From and To above.
+                      const editable = i > 0 && plannedRooms.length === savedRooms.length && (!chosen || movingDate === i);
+                      const last = i === plannedRooms.length - 1;
+                      return (
+                        <li key={i} className="py-2.5">
+                          <div className="flex items-baseline justify-between gap-2 text-[13px]">
+                            <span className="font-semibold text-stone-950 tabular-nums">{roomText(p)}</span>
+                            <span className="text-xs text-stone-600 tabular-nums">{nightCount(p)} night{nightCount(p) === 1 ? '' : 's'}</span>
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5 text-xs text-stone-600 tabular-nums">
+                            {editable ? (
+                              <input type="date" value={p.from} min={savedRooms[i - 1].from} max={savedRooms[i].to}
+                                aria-label={`${roomText(p)} from`} onChange={(e) => moveRoomDate(i, e.target.value)}
+                                className={`${fieldSm} px-1.5 tabular-nums`} />
+                            ) : <span>{shortDay(p.from)}</span>}
+                            <ArrowRight className="w-3 h-3 shrink-0" aria-label="to" />
+                            {!last && plannedRooms.length === savedRooms.length && (!chosen || movingDate === i + 1) ? (
+                              <input type="date" value={p.to} min={savedRooms[i].from} max={savedRooms[i + 1].to}
+                                aria-label={`${roomText(p)} to`} onChange={(e) => moveRoomDate(i + 1, e.target.value)}
+                                className={`${fieldSm} px-1.5 tabular-nums`} />
+                            ) : <span>{shortDay(p.to)}</span>}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
               <div>
                 <p className={fieldLabel} id="switch-mode-label">
                   What to do
@@ -567,7 +665,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                     type="button"
                     onClick={() => {
                       setMode('move');
-                      setPendingConfirm(null);
+                      setChoice(null);
                     }}
                     aria-pressed={mode === 'move'}
                     className={`${segBtn(mode === 'move')} flex-1 inline-flex items-center justify-center gap-1.5`}
@@ -580,7 +678,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                     disabled={!hasCurrentRoom}
                     onClick={() => {
                       setMode('swap');
-                      setPendingConfirm(null);
+                      setChoice(null);
                     }}
                     aria-pressed={mode === 'swap'}
                     title={hasCurrentRoom ? 'Swap rooms 2-way with occupants of another room' : 'Assign a room first before swapping'}
@@ -602,7 +700,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                       type="button"
                       onClick={() => {
                         setScope('single');
-                        setPendingConfirm(null);
+                        setChoice(null);
                       }}
                       aria-pressed={scope === 'single'}
                       className={`${segBtn(scope === 'single')} flex-1 inline-flex items-center justify-center gap-1.5`}
@@ -614,7 +712,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                       type="button"
                       onClick={() => {
                         setScope('group');
-                        setPendingConfirm(null);
+                        setChoice(null);
                       }}
                       aria-pressed={scope === 'group'}
                       className={`${segBtn(scope === 'group')} flex-1 inline-flex items-center justify-center gap-1.5`}
@@ -652,6 +750,21 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                   ))}
                 </div>
               </div>
+
+              {!!primary.roomChangeHistory?.length && (
+                <details className="text-xs text-stone-600">
+                  <summary className="cursor-pointer text-[13px] font-medium text-stone-700">Room changes so far ({primary.roomChangeHistory.length})</summary>
+                  <ul className="mt-2 space-y-2 tabular-nums">
+                    {primary.roomChangeHistory.map((c, i) => (
+                      <li key={i}>
+                        <span className="font-medium text-stone-900">{c.fromBuilding} {c.fromRoom} → {c.toBuilding} {c.toRoom}</span>
+                        {c.nightsFrom && c.nightsTo ? `, ${nightsText({ from: c.nightsFrom, to: c.nightsTo })}` : ''}
+                        <span className="block">Changed {showDate(c.changedAt)}{c.reason ? `. ${c.reason}` : ''}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
             </aside>
 
             {/* Rooms */}
@@ -748,12 +861,13 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
                           type="button"
                           aria-pressed={isChosen}
                           onClick={() => {
+                            setMovingDate(null);
                             if (isChosen) {
-                              setPendingConfirm(null);
+                              setChoice(null);
                             } else if (mode === 'swap') {
-                              handleChooseSwapRoom(item);
+                              setChoice({ room: item.room, isSwap: true });
                             } else {
-                              handleChooseMoveRoom(item);
+                              setChoice({ room: item.room, isSwap: false });
                             }
                           }}
                           className={`flex flex-col justify-start items-stretch w-full text-left rounded-xl p-3.5 ring-inset cursor-pointer ${
@@ -860,12 +974,13 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
           <p className="max-sm:w-full text-[13px] text-stone-600 tabular-nums">
             {chosen ? (
               <>
-                {chosen.isSwap ? 'Swap' : 'Move'}:{' '}
+                {movingDate !== null ? 'Dates' : chosen.isSwap ? 'Swap' : 'Change'}:{' '}
                 <span className="font-semibold text-stone-950">
                   {hasCurrentRoom ? `${currentBuilding} ${currentRoom}` : 'Unallotted'}
                   {chosen.isSwap ? ' ↔ ' : ' → '}
                   {chosen.room.building} {chosen.room.roomNumber}
                 </span>
+                {nights.from || nights.to ? ` for ${nightsText({ from, to })}` : ''}
               </>
             ) : (
               <>{filteredRooms.length} rooms shown. Choose one to continue.</>
@@ -875,7 +990,7 @@ export const SwitchRoomModal: React.FC<SwitchRoomModalProps> = ({
             <button type="button" onClick={onClose} className={btn.ghost}>
               Cancel
             </button>
-            <button type="button" disabled={!chosen} onClick={executePending} className={btn.primary}>
+            <button type="button" disabled={!chosen || !datesOk} onClick={executePending} className={btn.primary}>
               {chosen?.isSwap ? <ArrowRightLeft className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
               {confirmLabel}
             </button>

@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Reservation, Room } from '../types';
 import { departurePoint } from './stayTimes';
+import { perRoom, stayRooms } from './roomPeriods';
 import { isStarred, starRemarks } from '../utils/idara';
 import { normalizeDate } from './excelService';
 import { getDistinctBuildings, getRoomBedCount, normalizeBuildingName } from './storage';
@@ -83,6 +84,8 @@ function printByBuilding<T>(
   }
 }
 
+/** The nights a room is for, on a second line, when the stay has more than one room. */
+const nightsNote = (r: Reservation & { roomNights?: string }) => (r.roomNights ? `\n(${r.roomNights})` : '');
 const roomsNote = (n: number) => (n > 0 ? ` (${n} ROOMS)` : '');
 const hotelUpper = (b: string) => b.toUpperCase();
 
@@ -113,7 +116,7 @@ export function generateAdministrativePdf(
     filteredReservations = filteredReservations.filter((r) => r.tourId === options.tourIdFilter || r.tourRefNo === options.tourIdFilter);
   }
   if (options.buildingFilter && options.buildingFilter !== 'ALL') {
-    filteredReservations = filteredReservations.filter((r) => sameBuilding(r.building, options.buildingFilter));
+    filteredReservations = filteredReservations.filter((r) => stayRooms(r).some((p) => sameBuilding(p.building, options.buildingFilter)));
   }
   if (options.arrivalDateFilter && options.arrivalDateFilter !== 'ALL') {
     filteredReservations = filteredReservations.filter((r) => {
@@ -121,6 +124,9 @@ export function generateAdministrativePdf(
       return arr === options.arrivalDateFilter;
     });
   }
+
+  // The tables have a line per room, so a stay that changes room is under each building with its nights there.
+  const tableRows = perRoom(filteredReservations);
 
   // Header banner background
   doc.setFillColor(15, 23, 42); // slate-900
@@ -430,7 +436,7 @@ export function generateAdministrativePdf(
         res.tourRefNo || res.tourId || '',
         res.applicantName || res.guestLeaderName || '',
         res.family || res.familyNumber || '',
-        `${res.building || '—'} - Rm ${res.roomNumber || '—'}`,
+        `${res.building || '—'} - Rm ${res.roomNumber || '—'}${nightsNote(res)}`,
         (res.arrivalDate || res.arrivalDateTime || '').replace('T', ' '),
         `${(res.departureDate || res.departureDateTime || '').slice(0, 10)}\n${departurePoint(res)}`,
         `$${(res.upgradeFee || 350).toLocaleString()}`,
@@ -484,7 +490,7 @@ export function generateAdministrativePdf(
       return (doc as any).lastAutoTable.finalY + 20;
     };
 
-    printByBuilding(doc, splitByBuilding(filteredReservations, (r) => r.building, rooms, options.buildingFilter), currentY, renderUpgradesTable, {
+    printByBuilding(doc, splitByBuilding(tableRows, (r) => r.building, rooms, options.buildingFilter), currentY, renderUpgradesTable, {
       single: (b, n) => `${hotelUpper(b)} — CATEGORY B TO A UPGRADES${roomsNote(n)}`,
       part: (i, b) => `PART ${i}: ${hotelUpper(b)} — CATEGORY B TO A UPGRADE AUDIT`,
       unallotted: (i) => `PART ${i}: UNALLOTTED ZAEREEN UPGRADES`,
@@ -516,7 +522,7 @@ export function generateAdministrativePdf(
         ].filter(Boolean).join(' • ') || '—';
 
         const roomText = res.roomNumber
-          ? `${res.building || 'Hotel'}\nRm ${res.roomNumber}`
+          ? `${res.building || 'Hotel'}\nRm ${res.roomNumber}${nightsNote(res)}`
           : 'Pending / Unallotted';
 
         const arrText = `${(res.arrivalDate || '').slice(0, 10)}${res.arrivalTime ? `\n${res.arrivalTime}` : ''}`.trim() || '—';
@@ -602,7 +608,7 @@ export function generateAdministrativePdf(
     };
 
     const tourLabel = options.tourIdFilter && options.tourIdFilter !== 'ALL' ? `TOUR: ${options.tourIdFilter}` : 'ALL TOURS';
-    printByBuilding(doc, splitByBuilding(filteredReservations, (r) => r.building, rooms, options.buildingFilter), currentY, renderTourManifestTable, {
+    printByBuilding(doc, splitByBuilding(tableRows, (r) => r.building, rooms, options.buildingFilter), currentY, renderTourManifestTable, {
       single: (b, n) => `TOUR MANIFEST — ${hotelUpper(b)}${roomsNote(n)} — ${tourLabel}`,
       part: (i, b) => `PART ${i}: ${hotelUpper(b)} — TOUR MANIFEST (${tourLabel})`,
       unallotted: (i) => `PART ${i}: UNALLOTTED ZAEREEN (PENDING HOTEL ROOM ALLOTMENT)`,
@@ -630,7 +636,7 @@ export function generateAdministrativePdf(
           res.family || res.familyNumber || res.familyNo || '',
           paxDetails,
           res.officeName || '—',
-          `${res.building || 'Unallotted'}\nRm ${res.roomNumber || '—'}`,
+          `${res.building || 'Unallotted'}\nRm ${res.roomNumber || '—'}${nightsNote(res)}`,
           `${(res.arrivalDate || res.arrivalDateTime || '').slice(0, 10)}${res.arrivalTime ? ` (${res.arrivalTime})` : ''}`,
           `${(res.departureDate || res.departureDateTime || '').slice(0, 10)} (${departurePoint(res)})`,
           isStarred(res) ? `★ SPECIAL\n${starRemarks(res)}` : `${res.paxCount || res.pax || 1} Pax (${res.category || 'Std'})`,
@@ -689,7 +695,7 @@ export function generateAdministrativePdf(
       return (doc as any).lastAutoTable.finalY + 20;
     };
 
-    printByBuilding(doc, splitByBuilding(filteredReservations, (r) => r.building, rooms, options.buildingFilter), currentY, renderManifestTable, {
+    printByBuilding(doc, splitByBuilding(tableRows, (r) => r.building, rooms, options.buildingFilter), currentY, renderManifestTable, {
       single: (b, n) => `${hotelUpper(b)} — SEPARATE BUILDING LODGING MANIFEST${roomsNote(n)}`,
       part: (i, b, n) => `PART ${i}: ${hotelUpper(b)}${roomsNote(n)} — LODGING MANIFEST`,
       unallotted: (i) => `PART ${i}: UNALLOTTED ZAEREEN (PENDING HOTEL ALLOTMENT)`,

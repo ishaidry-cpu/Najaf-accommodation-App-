@@ -31,6 +31,16 @@ export interface RoomChangeRecord {
   changedAt: string;
   changedBy?: string;
   reason?: string;
+  /** The nights the change was for: from `nightsFrom` up to, not including, `nightsTo`. */
+  nightsFrom?: string;
+  nightsTo?: string;
+}
+
+/** One room of a stay that changes room: from the night of `from` until the next period starts, or departure. */
+export interface RoomPeriod {
+  from: string;
+  building: string;
+  roomNumber: string;
 }
 
 export interface RoomOccupancyDetail {
@@ -149,9 +159,14 @@ export interface Reservation {
   refundAmountNotes?: string;
 
   // Building & Room Allotment:
-  building: string;         // 'Saifee' or 'Burhani'
+  building: string;         // 'Burhani', 'Saifee', 'Mohammedi' or 'Badri'
   roomNumber: string;       // e.g. '101'
   roomId?: string;
+  /** Set only when the stay changes room (see services/roomPeriods); building and roomNumber are then today's room. */
+  roomPeriods?: RoomPeriod[];
+  /** Only on byRoom's entries, never saved: the room they came from, and the room they go to next. */
+  movesFrom?: string;
+  movesTo?: string;
 
   // Room Change History (User requirement: mark changed rooms with color & history bubble on tour hover)
   isRoomChanged?: boolean;

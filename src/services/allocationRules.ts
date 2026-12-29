@@ -22,6 +22,8 @@
 import type { Reservation, Room, RoomAllotmentCheck } from '../types';
 import { familyGroups, groupOf } from '../utils/familyGroups';
 import { isStarred } from '../utils/idara';
+import { byRoom } from './roomPeriods';
+import { peakPax } from './storage';
 
 const lower = (v: unknown) => String(v ?? '').trim().toLowerCase();
 const norm = (v: unknown) => lower(v).replace(/\s+/g, ' ');
@@ -364,8 +366,8 @@ const tourOf = (r: Reservation) => lower(r.tourRefNo || r.tourId);
 /** Beds a room still has on every night of `members`' stay, counting buffer beds. */
 function freeBedsFor(room: Room, members: Reservation[], others: Reservation[]) {
   const max = baseBeds(room) + (room.buffer || 0);
-  const taken = others.filter((r) => takesBed(r) && sameRoom(r, room) && members.some((m) => nightsOverlap(m, r))).length;
-  return max - taken;
+  const there = others.filter((r) => sameRoom(r, room) && members.some((m) => nightsOverlap(m, r)));
+  return max - peakPax(there, members.map(arrOf).sort()[0] ?? '');
 }
 
 /**
@@ -391,7 +393,7 @@ export function checkManualRoomRules(room: Room | undefined, members: Reservatio
   if (!room || !members.length) return [];
   const out: RuleWarning[] = [];
   const ids = new Set(members.map((m) => m.id));
-  const others = reservations.filter((r) => !ids.has(r.id));
+  const others = byRoom(reservations).filter((r) => !ids.has(r.id));
   const offices = [...new Set(members.map((m) => m.officeName || '').filter(Boolean))];
   const officeText = offices.join(', ') || 'this tour';
   const label = `${room.building} ${room.roomNumber}`;

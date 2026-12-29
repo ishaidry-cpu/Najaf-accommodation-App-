@@ -74,6 +74,25 @@ export function place(building: string, room: string): string {
   return building || room ? `${pyTitle(building)} ${room}`.trim() : '';
 }
 
+/**
+ * A person who changes room during the stay is still one app row, with the rooms written in order: building
+ * 'BURHANI / SAIFEE', room '101 / 205 FROM 2027-01-03' ('-' for nights without a room). The history keeps the same
+ * text, so a later run knows every room it gave. One room for the whole stay is written as it always was.
+ */
+export function joinTarget(rooms: { from: string; building: string; roomNumber: string }[]): [string, string] {
+  if (rooms.length === 1) return [norm(rooms[0].building), norm(rooms[0].roomNumber)];
+  return [rooms.map((p) => (p.roomNumber && norm(p.building)) || '-').join(' / '),
+    rooms.map((p, i) => (norm(p.roomNumber) || '-') + (i ? ` FROM ${p.from}` : '')).join(' / ')];
+}
+
+/** The [building, room] a row's target gives for one day; null on a day it gives none. */
+export function targetOn([building, room]: [string, string], on: string): [string, string] | null {
+  const buildings = building.split(' / ');
+  const rooms = room.split(' / ').map((r) => r.split(' FROM '));
+  const at = rooms.reduce((best, [, from], i) => (from && from <= on ? i : best), 0);
+  return rooms[at][0] === '-' ? null : [buildings[at], rooms[at][0]];
+}
+
 /** 'F-7', 'F7', 'f - 07', '7' -> 'F-7'; anything else -> ''. */
 export function familyNo(s: unknown): string {
   const m = /^F?\s*-?\s*0*(\d+)$/u.exec(norm(s));

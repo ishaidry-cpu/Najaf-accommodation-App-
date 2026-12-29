@@ -30,7 +30,7 @@ export interface BoardRoomState {
   /** A VIP Tour ID (VIP written in the Tour ID) is in the room: the cell carries a small gold "v". */
   isVip?: boolean;
   vipTourIds?: string[];
-  /** Today: occupants whose departure time has passed. They no longer take a place, but still mark the room as left today. */
+  /** Occupants who no longer take a place but still mark the room: today, once their departure time has passed; on any other day, everyone leaving, as the room is free that night. */
   departed?: Reservation[];
 }
 
@@ -204,8 +204,9 @@ export const BuildingBoard: React.FC<BuildingBoardProps> = ({
       }
       const isVip = occupancy !== 'blocked' && !!st.isVip;
       if (isVip) parts.push(`VIP tour${st.vipTourIds?.length ? ` ${st.vipTourIds.join(', ')}` : ''}`);
-      if (gone.length > 0) parts.push(`${people(gone.length)} left ${when}`);
-      if (leavers.length > gone.length) parts.push(`${people(leavers.length - gone.length)} leaving ${when}`);
+      const left = isToday ? gone.length : 0;
+      if (left > 0) parts.push(`${people(left)} left ${when}`);
+      if (leavers.length > left) parts.push(`${people(leavers.length - left)} leaving ${when}`);
       if (arrivers.length > 0) parts.push(`${people(arrivers.length)} arriving ${when}`);
 
       totals[occupancy] += 1;

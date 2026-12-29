@@ -14,6 +14,8 @@ export interface ParsedPasteEntry {
   jamaat: string;
   hofId: string;
   matchedFromHistory: boolean;
+  /** Read from the pasted record; the age comes from it. */
+  birthYear?: number;
 }
 
 export interface ParsedPasteResult {
@@ -75,6 +77,76 @@ function extractItsToken(raw: string): string | null {
   return null;
 }
 
+const BIRTH_LABEL = /(?:year\s*of\s*birth|birth\s*year|(?:date\s*of\s*)?birth(?:\s*date)?|\by\.?o\.?b\b\.?|\bd\.?o\.?b\b\.?|\bborn\b(?:\s*(?:in|on))?)\s*[:=–-]?\s*/i;
+const FULL_DATE = /(?<![\d/])(?:\d{1,2}[-/. ](?:\d{1,2}|[a-z]{3,9})[-/., ]+(\d{4})|(\d{4})[-/.]\d{1,2}[-/.]\d{1,2})(?!\d)/gi;
+const BARE_YEAR = /(?<![\w/.-])(\d{4})(?![\w]|[/.-]\d)/g;
+
+/** Birth years a text could hold: alone, or inside a date. ID numbers and tour references are never one. */
+function yearsIn(text: string, latest: number): { alone: number[]; dated: number[] } {
+  const possible = (y: number) => y >= latest - 120 && y <= latest;
+  const rest = text.replace(/\b\d{7,}\b/g, ' ').replace(/\S*tour\S*/gi, ' ');
+  const dated = [...rest.matchAll(FULL_DATE)].map((m) => Number(m[1] || m[2])).filter(possible);
+  const alone = [...rest.replace(FULL_DATE, ' ').matchAll(BARE_YEAR)].map((m) => Number(m[1])).filter(possible);
+  return { alone, dated };
+}
+
+/**
+ * The year of birth in one pasted record, or null when there is none or it is not clear which year it is. A year with
+ * a birth label or heading wins. Without one, dates in the current year are taken as travel dates, and two different
+ * years left over count as unclear.
+ */
+export function birthYearIn(text: string, thisYear = new Date().getFullYear()): number | null {
+  const label = BIRTH_LABEL.exec(text);
+  if (label) {
+    const { alone, dated } = yearsIn(text.slice(label.index + label[0].length).split(/[\t\n,;|]/)[0], thisYear);
+    const [first] = [...dated, ...alone];
+    if (first) return first;
+  }
+  const { alone, dated } = yearsIn(text, thisYear);
+  let years = [...new Set([...alone, ...dated.filter((y) => y < thisYear)])];
+  if (years.length > 1) years = years.filter((y) => y < thisYear);
+  return years.length === 1 ? years[0] : null;
+}
+
+/** The record's text without its year of birth, so the year never ends up in the name, family or room. */
+function withoutBirthYear(text: string, year: number | null): string {
+  if (!year) return text;
+  return text
+    .replace(FULL_DATE, (date) => (date.includes(String(year)) ? ' ' : date))
+    .replace(new RegExp(`(?<!\\d)${year}(?!\\d)`, 'g'), ' ')
+    .replace(BIRTH_LABEL, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Years of birth for a plain list, by ITS. Each comes from the ITS's own line. When a line holds several ITS, or the
+ * portal puts every value on its own line, the year belongs to the ITS before it (or after it, when the paste starts
+ * with a year); if the order cannot be told, no year is given.
+ */
+function birthYearsByIts(lines: string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  const ITS = /\b\d{7,10}\b/g;
+  const add = (its: string, year: number | null | undefined) => {
+    const key = normalizeItsId(its);
+    if (year && !out.has(key)) out.set(key, year);
+  };
+  const between = (text: string) => {
+    const ids = text.match(ITS) || [];
+    const years = text.split(/\b\d{7,10}\b/).map((part) => birthYearIn(part));
+    const yearFirst = Boolean(years[0]);
+    if (yearFirst === Boolean(years[ids.length])) return;
+    ids.forEach((its, i) => add(its, years[yearFirst ? i : i + 1]));
+  };
+  for (const line of lines) {
+    const ids = line.match(ITS) || [];
+    if (ids.length === 1) add(ids[0], birthYearIn(line));
+    else if (ids.length > 1) between(line);
+  }
+  if (!out.size) between(lines.join('\n'));
+  return out;
+}
+
 function splitCsvOrTabLine(line: string, delimiter: '\t' | ',' | '|' | ';'): string[] {
   if (delimiter === '\t' || delimiter === '|' || delimiter === ';') {
     return line.split(delimiter).map(cleanCell);
@@ -118,7 +190,7 @@ function buildExistingByItsMap(existingReservations: Reservation[]): Map<string,
 }
 
 function enrichEntry(
-  partial: Partial<ParsedPasteEntry> & { itsId: string },
+  partial: Partial<Omit<ParsedPasteEntry, 'birthYear'>> & { itsId: string; birthYear?: number | null },
   existingByIts: Map<string, Reservation>,
   defaults: { defaultBuilding: string; defaultCategory: string }
 ): ParsedPasteEntry {
@@ -128,7 +200,9 @@ function enrichEntry(
   return {
     itsId: partial.itsId,
     applicantName: partial.applicantName?.trim() || match?.applicantName?.trim() || '',
-    age: partial.age?.trim() || (match?.age !== undefined && match?.age !== '' ? String(match.age) : '35'),
+    // Blank when nothing gives it: a made-up age would be worse than none.
+    age: partial.birthYear ? String(new Date().getFullYear() - partial.birthYear) : partial.age?.trim() || String(match?.age ?? ''),
+    birthYear: partial.birthYear || undefined,
     gender: partial.gender || normalizeGender(match?.gender) || 'Male',
     family: partial.family?.trim() || match?.family?.trim() || '',
     building: partial.building ? normalizeBuildingName(partial.building) : defaults.defaultBuilding,
@@ -185,7 +259,7 @@ export function parseBulkTourPaste(
     // Check if first row is a header row
     const firstRowLower = rawRows[0].map((c) => c.toLowerCase());
     const looksLikeHeader = firstRowLower.some((c) =>
-      /^(its|its\s*id|its\s*no|name|applicant|full\s*name|family|age|gender|sex|room|hotel|building|category|jamaat|hof)$/.test(c)
+      /^(its|its\s*id|its\s*no|name|applicant|full\s*name|family|age|gender|sex|room|hotel|building|category|jamaat|hof|year\s*of\s*birth|birth\s*year|date\s*of\s*birth|yob|dob)$/.test(c)
     );
 
     const colIdx = {
@@ -199,11 +273,13 @@ export function parseBulkTourPaste(
       category: -1,
       jamaat: -1,
       hof: -1,
+      birth: -1,
     };
 
     if (looksLikeHeader) {
       firstRowLower.forEach((h, i) => {
-        if (/\bits\b/.test(h) && !/hof/.test(h)) colIdx.its = i;
+        if (/birth|\bborn\b|^[yd]\.?o\.?b\.?$/.test(h)) { if (!/place|country|city/.test(h)) colIdx.birth = i; }
+        else if (/\bits\b/.test(h) && !/hof/.test(h)) colIdx.its = i;
         else if (/hof/.test(h)) colIdx.hof = i;
         else if (/name|applicant|zaer|member|guest/.test(h)) colIdx.name = i;
         else if (/^age$/.test(h)) colIdx.age = i;
@@ -236,6 +312,7 @@ export function parseBulkTourPaste(
       let category = '';
       let jamaat = '';
       let hofId = '';
+      const birthYear = !looksLikeHeader ? birthYearIn(cells.join('\t')) : colIdx.birth >= 0 ? birthYearIn(`born ${cells[colIdx.birth] || ''}`) : null;
 
       if (looksLikeHeader) {
         if (colIdx.its >= 0) itsId = extractItsToken(cells[colIdx.its] || '') || cleanCell(cells[colIdx.its] || '');
@@ -250,7 +327,8 @@ export function parseBulkTourPaste(
         if (colIdx.hof >= 0) hofId = extractItsToken(cells[colIdx.hof] || '') || cells[colIdx.hof] || '';
       } else {
         // Smart headerless detection per cell
-        for (const cell of cells) {
+        for (const raw of cells) {
+          const cell = withoutBirthYear(raw, birthYear);
           if (!cell) continue;
           const maybeIts = extractItsToken(cell);
           if (maybeIts) {
@@ -263,7 +341,7 @@ export function parseBulkTourPaste(
             gender = maybeGender;
             continue;
           }
-          if (/^(burhani|saifee|saifi|badri)/i.test(cell) && !building) {
+          if (/^(burhani|saifee|saifi|badri|m[ou]ham+[ae]di)\b/i.test(cell) && !building) {
             building = cell;
             continue;
           }
@@ -323,7 +401,7 @@ export function parseBulkTourPaste(
       }
 
       const entry = enrichEntry(
-        { itsId, applicantName, age, gender, family, building, roomNumber, category, jamaat, hofId },
+        { itsId, applicantName, age, gender, family, building, roomNumber, category, jamaat, hofId, birthYear },
         existingByIts,
         { defaultBuilding, defaultCategory }
       );
@@ -348,6 +426,7 @@ export function parseBulkTourPaste(
   const invalidTokens: string[] = [];
   let duplicatesSkipped = 0;
   let autoMatchedCount = 0;
+  const birthYears = birthYearsByIts(lines);
 
   for (const rawLine of lines) {
     // Remove leading bullet or list numbering like "1. ", "2) ", "- ", "• "
@@ -365,7 +444,8 @@ export function parseBulkTourPaste(
         continue;
       }
       seenIts.add(norm);
-      const strippedName = line
+      const birthYear = birthYears.get(norm);
+      const strippedName = withoutBirthYear(line, birthYear ?? null)
         .replace(its, '')
         .replace(/\bits\b[:\s#-]*/gi, '')
         .replace(/[()[\]{}|•·–—-]+/g, ' ')
@@ -373,7 +453,7 @@ export function parseBulkTourPaste(
         .trim();
 
       const entry = enrichEntry(
-        { itsId: its, applicantName: strippedName },
+        { itsId: its, applicantName: strippedName, birthYear },
         existingByIts,
         { defaultBuilding, defaultCategory }
       );
@@ -397,9 +477,11 @@ export function parseBulkTourPaste(
           continue;
         }
         seenIts.add(norm);
-        const entry = enrichEntry({ itsId: its }, existingByIts, { defaultBuilding, defaultCategory });
+        const entry = enrichEntry({ itsId: its, birthYear: birthYears.get(norm) }, existingByIts, { defaultBuilding, defaultCategory });
         if (entry.matchedFromHistory) autoMatchedCount++;
         entries.push(entry);
+      } else if (birthYearIn(token)) {
+        // A year of birth, already used above.
       } else if (/\d/.test(token) && token.length >= 4 && !/^\d{1,3}[.)]?$/.test(token)) {
         // Digits that are too short/malformed to be a valid 7-10 digit ITS
         invalidTokens.push(token);

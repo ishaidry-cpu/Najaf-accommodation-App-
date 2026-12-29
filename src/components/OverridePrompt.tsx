@@ -134,7 +134,7 @@ const when = (iso: string) => {
   return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
 };
 const ACTION_LABEL: Record<OverrideRecord['action'], string> = {
-  allot: 'Allot', 'family-allot': 'Family allot', switch: 'Switch room', swap: 'Swap rooms', planner: 'AI Planner choice',
+  allot: 'Allot', 'family-allot': 'Family allot', switch: 'Change room', swap: 'Swap rooms', planner: 'AI Planner choice',
 };
 
 /** The allocation log of manual overrides: room, Tour ID, rules overridden, Admin and time. */
