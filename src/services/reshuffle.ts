@@ -363,7 +363,7 @@ export interface MipSolver {
 
 type Sense = '<=' | '>=' | '=';
 /** A small mixed-integer model with several objectives, solved one after another (each kept at its best while the next is optimised). */
-class MipModel {
+export class MipModel {
   private rows = new Map<string, { sense: Sense; rhs: number }>();
   private columns: { name: string; binary: boolean; coef: Record<string, number>; obj: Record<string, number> }[] = [];
   row(name: string, sense: Sense, rhs: number) { this.rows.set(name, { sense, rhs }); }

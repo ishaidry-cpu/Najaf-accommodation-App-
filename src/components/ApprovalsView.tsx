@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRight, Download, BadgeCheck, Ban, CalendarCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Flag, FolderOpen,
+  AlertTriangle, ArrowRight, Download, BadgeCheck, Ban, CalendarCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Flag, FlaskConical, FolderOpen,
   History, Hotel, Info, Copy, Loader2, MessageSquare, Navigation, NavigationOff, RefreshCw, Repeat2, RotateCcw, Save, Send, Trash2,
   Users, X,
 } from 'lucide-react';
@@ -10,27 +10,33 @@ import {
 } from './ui';
 import {
   type Applicant, type ApprovalPlan, type ApprovalRecord, type ApprovalSettings, type ApprovalTour, approvalWarnings, CHANGE_CATEGORIES, chatTemplates, CITY_NAME, type City, cityNights,
-  fmtDay, fmtSegments, followUpMessage, fromSubvenueDates, inProposal, lastReapprovalRequest, needsFollowUp, officeFollowUps, localDay, localTime, cityReport, type PaxSplit, planApprovals, reapprovalStatus,
-  type Revision, type Segment, type SegmentSource, segmentProblems, type SubvenueDates, suggestion, toSubvenueDates, type TourPlan, tripEnd,
+  fmtDay, fmtSegments, followUpMessage, fromSubvenueDates, inProposal, lastReapprovalRequest, needsFollowUp, nightsOf, officeFollowUps, localDay, localTime, cityReport, overlayRecords, type PaxSplit, planApprovals, reapprovalStatus,
+  type Revision, type Segment, type SegmentSource, segmentProblems, splitInOrder, type SubvenueDates, suggestion, toSubvenueDates, type TourPlan, tripEnd,
   type TourEvent, tripStart,
 } from '../services/approvalPlanner';
 import {
+  type Arrangement, type ArrangementKey, evaluateWhatIf, isOver, itemOf, liveItems, requestChanged, sameItems, sameStays, whatIfChanges, whatIfDays,
+  type WhatIfItem, type WhatIfPlan,
+} from '../services/approvalWhatIf';
+import { PlanStopped, reshufflePlanner } from '../services/reshufflePlan';
+import {
   type ApprovalState, approveInNkerp, loadApplicants, loadApprovals, openApprovedTour, reapproveApprovedTour, refreshApprovals, reloadTourChat,
-  saveApprovalAccommodation, saveApprovalEdit, saveApprovalRemarks, saveApprovalReview, saveApprovalSettings, searchApprovedTours, sendChatToNkerp,
-  sendTourForReapproval,
+  saveApprovalAccommodation, saveApprovalEdit, saveApprovalRemarks, saveApprovalReview, saveApprovalSettings, saveWhatIfPlan, searchApprovedTours,
+  sendChatToNkerp, sendTourForReapproval,
 } from '../services/approvalsApi';
 import { APPROVAL_STATUSES, approvalStatus, isFiltered, type ListFilters, type ListRow, listTours, NO_FILTERS } from '../services/approvalList';
 import { FilterBar, PassengersButton, PassengersDialog, SendBackDialog } from './ApprovalListTools';
 import { ApprovalExportDialog } from './ApprovalExportDialog';
 import { awaitingApproval } from '../services/approvalExport';
 
-type Section = 'proposal' | 'reapproval' | 'awaiting' | 'pending' | 'approved' | 'capacity' | 'najaf' | 'karbala' | 'remaining' | 'all';
+type Section = 'proposal' | 'reapproval' | 'awaiting' | 'pending' | 'whatif' | 'approved' | 'capacity' | 'najaf' | 'karbala' | 'remaining' | 'all';
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: 'proposal', label: 'Ready to approve' },
   { id: 'reapproval', label: 'Re-approvals' },
   { id: 'awaiting', label: 'Awaiting' },
   { id: 'pending', label: 'Pending submission' },
+  { id: 'whatif', label: 'What-If plan' },
   { id: 'approved', label: 'Approved Tour IDs' },
   { id: 'capacity', label: 'Capacity' },
   { id: 'najaf', label: 'Najaf report' },
@@ -1033,6 +1039,254 @@ const CapacitySection: React.FC<{ plan: ApprovalPlan }> = ({ plan }) => {
   );
 };
 
+// ------------------------------------------------------------------------------------------------ what-if
+
+const ARRANGEMENT: Record<ArrangementKey, { label: string; hint: string }> = {
+  asked: { label: 'As requested', hint: 'Every chat request and saved date as it is; the rest in the order proposed now.' },
+  fit: { label: 'Best fit, requests kept', hint: 'Only Tour IDs with no request change their city order.' },
+  swap: { label: 'Best fit, orders may swap', hint: 'Also swaps the order some Tour Operators asked for: agree it with them first.' },
+};
+const iconBtn = 'shrink-0 w-8 h-8 max-md:w-10 max-md:h-10 rounded-lg inline-flex items-center justify-center text-stone-500 hover:text-stone-950 hover:bg-stone-200/70 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
+
+/**
+ * What-If approval plan: place several Tour IDs awaiting approval together, compare arrangements and adjust them.
+ * Everything here stays in the app; NKERP is only reached by Approve, after its own confirmation.
+ */
+const WhatIfSection: React.FC<{
+  state: ApprovalState;
+  records: Record<string, ApprovalRecord>;
+  settings: ApprovalSettings;
+  /** The Tour IDs awaiting approval that the filters allow. */
+  choices: TourPlan[];
+  empty: string;
+  items: WhatIfItem[];
+  onItems: (items: WhatIfItem[]) => void;
+  onSave: (name: string, items: WhatIfItem[]) => void;
+  onDelete: (name: string) => void;
+  onApprove: (plans: TourPlan[]) => void;
+  busy: boolean;
+}> = ({ state, records, settings, choices, empty, items: input, onItems, onSave, onDelete, onApprove, busy }) => {
+  const { snapshot } = state;
+  const saved = state.whatIfs ?? [];
+  const [name, setName] = useState('');
+  const r = useMemo(() => evaluateWhatIf(snapshot, records, settings, input), [snapshot, records, settings, input]);
+  const { items, proposal, days } = r;
+  const proposed = useMemo(() => new Map(proposal.plans.map(p => [p.tour.id, p])), [proposal]);
+
+  // The solver runs in a Web Worker; the arrangements depend on the Tour IDs and their pax, not on the dates typed below.
+  const planner = useMemo(() => reshufflePlanner(), []);
+  useEffect(() => () => planner.stop(), [planner]);
+  const [options, setOptions] = useState<{ list?: Arrangement[]; error?: string }>({});
+  const load = items.map(i => `${i.id}:${i.paxFaiz}`).join();
+  useEffect(() => {
+    setOptions({});
+    if (!load) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      planner.arrange(snapshot, proposal, items).then(list => { if (current) setOptions({ list }); },
+        e => { if (current && !(e instanceof PlanStopped)) setOptions({ error: e instanceof Error ? e.message : 'The other arrangements could not be worked out.' }); });
+    }, 250);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [planner, load, snapshot, records, settings]);
+
+  const compared = useMemo(() => {
+    const rows: { key: string; label: string; hint: string; items: WhatIfItem[]; saved?: WhatIfPlan }[] = [
+      ...(options.list ?? []).map(a => ({ key: a.key, label: ARRANGEMENT[a.key].label, items: a.items,
+        hint: ARRANGEMENT[a.key].hint + (a.timedOut ? ' The solver stopped at its time limit, so a better order may exist: plan fewer Tour IDs at once.' : '') })),
+      ...saved.map(w => ({ key: `saved ${w.name}`, label: w.name, items: liveItems(proposal, w.items), saved: w,
+        hint: `Saved ${ago(w.at)}${w.by ? ` by ${w.by}` : ''} · ${w.items.length} Tour ID${w.items.length === 1 ? '' : 's'}` })),
+    ];
+    if (options.list && items.length && !rows.some(x => sameItems(x.items, items))) rows.unshift({ key: 'own', label: 'Your changes', hint: 'Save the plan to keep them.', items });
+    return rows.map(x => {
+      const ds = whatIfDays(snapshot, proposal, x.items);
+      const peak = (city: City) => ds.filter(d => d.city === city && d.plan > 0 && d.after !== null).reduce<number | null>((m, d) => Math.max(m ?? 0, d.after!), null);
+      return { ...x, inUse: items.length > 0 && sameItems(x.items, items), over: ds.filter(isOver), NAJAF: peak('NAJAF'), KARBALA: peak('KARBALA'),
+        faiz: x.items.reduce((n, i) => n + i.paxFaiz, 0), changed: x.items.filter(i => requestChanged(proposed.get(i.id), i)).length };
+    });
+  }, [options.list, state.whatIfs, items, proposal, snapshot]);
+
+  const chosen = new Set(input.map(i => i.id));
+  const add = (ps: TourPlan[]) => onItems([...input, ...ps.filter(p => !chosen.has(p.tour.id)).map(itemOf)]);
+  const remove = (ids: Set<number>) => onItems(input.filter(i => !ids.has(i.id)));
+  const change = (p: TourPlan, patch: Partial<WhatIfItem>) => {
+    const item = items.find(i => i.id === p.tour.id)!;
+    onItems(input.map(i => (i.id === item.id ? { ...item, ...patch, modifiedOn: p.tour.modifiedOn } : i)));
+  };
+  const allShown = choices.length > 0 && choices.every(p => chosen.has(p.tour.id));
+  const over = days.filter(isOver);
+  const unread = days.filter(d => d.plan > 0 && d.after === null);
+  const ready = r.plans.filter(p => p.approvable);
+  const plans = [...r.plans].sort((a, b) => a.tour.arrivalAt.localeCompare(b.tour.arrivalAt) || a.tour.id - b.tour.id);
+  const faiz = items.reduce((n, i) => n + i.paxFaiz, 0);
+  const tours = (n: number) => `${n} Tour ID${n === 1 ? '' : 's'}`;
+  /** Najaf and Karbala on the same date are two city-days, as on the Reshuffle screen. */
+  const overText = (ds: { date: string }[]) => `Over the limit on ${ds.length} city-day${ds.length === 1 ? '' : 's'}`;
+  const exists = saved.some(w => w.name.toLowerCase() === name.trim().toLowerCase());
+  return (
+    <div className="space-y-6">
+      <Card title={`1. Tour IDs to plan · ${items.length} chosen`} right={input.length > 0 && <button type="button" className={btn.secondary} disabled={busy} onClick={() => onItems([])}>Start again</button>}>
+        <CardNote><span className="font-semibold text-stone-800">Nothing on this tab changes NKERP or a Tour ID's saved dates.</span> Tick the Tour IDs awaiting approval that you want to place together. Each starts with the Tour Operator's request, or the balanced split when there is none. Approving is a separate step at the end.</CardNote>
+        {choices.length ? (
+          <div className="overflow-auto max-h-[380px]">
+            <table className="min-w-full text-sm">
+              <thead className={`${thead} sticky top-0 z-10`}><tr>
+                <th className="pl-4 sm:pl-5 pr-1 py-2.5 w-8"><input type="checkbox" className={`${check} block`} aria-label="Add every Tour ID shown to the plan" disabled={busy} checked={allShown}
+                  onChange={() => (allShown ? remove(new Set(choices.map(p => p.tour.id))) : add(choices))} /></th>
+                <th className={th}>Tour ID</th><th className={th}>Office</th><th className={th}>Arrival → Departure</th>
+                <th className={thR}>Pax <span className="font-normal text-stone-500">(Faiz / hotel)</span></th><th className={th}>Requested or proposed stays</th><th className={th}>Status</th>
+              </tr></thead>
+              <tbody>{choices.map(p => {
+                const t = p.tour;
+                const toggle = () => { if (!busy) { if (chosen.has(t.id)) remove(new Set([t.id])); else add([p]); } };
+                return (
+                  <tr key={t.id} className={`border-t border-stone-200 hover:bg-stone-50 cursor-pointer ${chosen.has(t.id) ? 'bg-brand-50/50' : ''}`} onClick={toggle}>
+                    <td className="pl-4 sm:pl-5 pr-1 py-2.5"><input type="checkbox" className={`${check} block`} aria-label={`Add ${t.ref} to the plan`} disabled={busy} checked={chosen.has(t.id)} onClick={e => e.stopPropagation()} onChange={toggle} /></td>
+                    <td className="px-3 py-2.5 font-semibold text-stone-950 tabular-nums whitespace-nowrap">{tourLabel(t.ref)}<TourMarks plan={p} /></td>
+                    <td className="px-3 py-2.5 max-w-[220px] truncate text-stone-800" title={t.office}>{t.office || '—'}</td>
+                    <td className="px-3 py-2.5 whitespace-nowrap text-stone-700 tabular-nums">{fmtDay(tripStart(t))} → {fmtDay(tripEnd(t))}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-stone-900">{t.paxTotal} <span className="text-stone-500 text-[13px]">({t.paxFaiz} / {t.paxHotel})</span></td>
+                    <td className="px-3 py-2.5 text-[13px]"><span className="block text-xs text-stone-500">{SOURCE_LABEL[p.source]}</span><Stays segments={p.segments} /></td>
+                    <td className="px-3 py-2.5"><RecChip plan={p} /></td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+          </div>
+        ) : <p className="px-4 sm:px-5 py-8 text-sm text-stone-600">{empty}</p>}
+      </Card>
+
+      {r.gone.length > 0 && (
+        <p role="status" className="flex gap-2 text-sm text-amber-800"><Info className="w-4 h-4 mt-0.5 shrink-0" />Approved, or no longer in NKERP's approval queues, so left out of this plan: {r.gone.map(i => tourLabel(i.ref)).join(', ')}.</p>
+      )}
+
+      {(items.length > 0 || saved.length > 0) && (
+        <Card title="2. Compare arrangements">
+          <CardNote>The same Tour IDs placed in different ways, and the plans you saved. <span className="font-semibold text-stone-800">Use</span> puts an arrangement in the plan below, where you can still change it.</CardNote>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead className={thead}><tr>
+                <th className={`${th} !pl-4 sm:!pl-5`}>Arrangement</th><th className={thR}>Faiz pax</th><th className={th}>Capacity</th>
+                <th className={thR}>Busiest Najaf day <span className="font-normal text-stone-500">/ {settings.limits.NAJAF}</span></th>
+                <th className={thR}>Busiest Karbala day <span className="font-normal text-stone-500">/ {settings.limits.KARBALA}</span></th>
+                <th className={thR}>Requests changed</th><th className="px-3 py-2.5" />
+              </tr></thead>
+              <tbody>
+                {compared.map(x => (
+                  <tr key={x.key} className={`border-t border-stone-200 ${x.inUse ? 'bg-brand-50/50' : ''}`}>
+                    <td className="pl-4 sm:pl-5 pr-3 py-3 min-w-[16rem]"><span className="font-semibold text-stone-950">{x.label}</span><span className="block text-[13px] text-stone-600">{x.hint}</span></td>
+                    <td className="px-3 py-3 text-right tabular-nums text-stone-900">{x.faiz}</td>
+                    <td className="px-3 py-3">{!x.items.length ? <span className={chip()}>None awaiting approval</span> : x.over.length ? <><span className={chip('bad')}>{overText(x.over)}</span>
+                      <span className="block mt-1 text-[13px] text-stone-600 tabular-nums">{x.over.reduce((n, d) => n + d.after! - d.limit, 0)} pax over, all days together</span></> : <span className={chip('ok')}>Fits every day</span>}</td>
+                    {(['NAJAF', 'KARBALA'] as const).map(c => <td key={c} className={`px-3 py-3 text-right tabular-nums ${(x[c] ?? 0) > settings.limits[c] ? 'font-semibold text-rose-700' : 'text-stone-900'}`}>{x[c] ?? '—'}</td>)}
+                    <td className={`px-3 py-3 text-right tabular-nums ${x.changed ? 'text-amber-800 font-semibold' : 'text-stone-900'}`}>{x.changed}</td>
+                    <td className="pl-3 pr-4 sm:pr-5 py-2 text-right whitespace-nowrap">
+                      {x.inUse ? <span className={chip('info')}><CheckCircle2 className="w-3 h-3" />In use</span>
+                        : <button type="button" className={`${btnSm.secondary} max-md:h-10`} disabled={busy || !x.items.length} aria-label={`Use ${x.label}`} onClick={() => { onItems(x.saved?.items ?? x.items); if (x.saved) setName(x.saved.name); }}>Use</button>}
+                      {x.saved && <button type="button" className={`${iconBtn} ml-1 align-middle`} disabled={busy} aria-label={`Delete the saved plan ${x.label}`} title="Delete this saved plan" onClick={() => onDelete(x.saved!.name)}><Trash2 className="w-4 h-4" /></button>}
+                    </td>
+                  </tr>
+                ))}
+                {items.length > 0 && !options.list && <tr className="border-t border-stone-200"><td colSpan={7} className="px-4 sm:px-5 py-3 text-[13px] text-stone-600">
+                  {options.error ? <span role="alert" className="text-rose-700">{options.error}</span> : <><Loader2 className="inline w-4 h-4 mr-2 animate-spin" />Working out the arrangements…</>}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          {options.list?.length === 1 && <p className="px-4 sm:px-5 py-3 text-[13px] text-stone-600 border-t border-stone-200">{over.length ? 'No other city order fits these Tour IDs better: change the dates or move pax to hotel below, or plan fewer together.' : 'No other city order places these Tour IDs better.'}</p>}
+        </Card>
+      )}
+
+      {items.length > 0 && <>
+        <Card title={`3. The plan · ${tours(items.length)}, ${faiz} Faiz pax`} right={over.length ? <span className={chip('bad')}>{overText(over)}</span> : <span className={chip('ok')}>Fits every day</span>}>
+          <CardNote>Change the dates, swap the city order, or move pax between Faiz and hotel; everything recalculates at once. The last stay must end on the Iraq departure date, and each stay starts on the day the one before it ends.</CardNote>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead className={thead}><tr>
+                <th className={`${th} !pl-4 sm:!pl-5`}>Tour ID</th><th className={th}>Office · trip · nights</th>
+                {DATE_FIELDS.map(([k, label], i) => <th key={k} className={`${th} !px-1.5 ${i === 0 ? '!pl-3' : ''}`}>{label}</th>)}
+                <th className={th}>Faiz pax <span className="font-normal text-stone-500">· hotel</span></th><th className={th}>Check</th>
+              </tr></thead>
+              <tbody>{plans.map(p => {
+                const t = p.tour;
+                const item = items.find(i => i.id === t.id)!;
+                const asked = proposed.get(t.id)!;
+                const other = [1, 2].includes(p.segments.length) ? splitInOrder(tripStart(t), tripEnd(t), p.segments[0].city === 'KARBALA' ? 'NAJAF' : 'KARBALA') : [];
+                const worst = p.over.reduce((m, o) => (!m || o.after - o.limit > m.after - m.limit ? o : m), p.over[0]);
+                return (
+                  <tr key={t.id} className="border-t border-stone-200 align-top">
+                    <td className="pl-4 sm:pl-5 pr-3 py-3 whitespace-nowrap"><span className="font-semibold text-stone-950 tabular-nums">{tourLabel(t.ref)}</span><TourMarks plan={p} />
+                      <span className="mt-1 -ml-2 flex">
+                      <button type="button" className={iconBtn} disabled={busy || !other.length} title="Swap the city order" aria-label={`Swap the city order of ${t.ref}`} onClick={() => change(p, { segments: other })}><Repeat2 className="w-4 h-4" /></button>
+                      <button type="button" className={iconBtn} disabled={busy || sameStays(asked.segments, item.segments)} title="Back to the requested or proposed dates" aria-label={`Back to the requested or proposed dates of ${t.ref}`} onClick={() => change(p, { segments: asked.segments })}><RotateCcw className="w-4 h-4" /></button>
+                      <button type="button" className={iconBtn} disabled={busy} title="Take out of the plan" aria-label={`Take ${t.ref} out of the plan`} onClick={() => remove(new Set([t.id]))}><X className="w-4 h-4" /></button>
+                      </span></td>
+                    <td className="px-3 py-3 max-w-[200px] text-[13px] text-stone-600 tabular-nums whitespace-nowrap"><span className="block truncate text-sm text-stone-800" title={t.office}>{t.office || '—'}</span>
+                      <span className="block">{fmtDay(tripStart(t))} → {fmtDay(tripEnd(t))}</span>
+                      {p.segments.map((x, i) => <span key={i} className="block">{CITY_NAME[x.city]} <span className="font-semibold text-stone-950">{nightsOf(x) > 0 ? nightsOf(x) : '—'}</span> night{nightsOf(x) === 1 ? '' : 's'}</span>)}</td>
+                    <DateCells plan={p} busy={busy} onDates={segments => segments && change(p, { segments })} onSave={() => {}} />
+                    <td className="px-3 py-2 whitespace-nowrap text-[13px] text-stone-600 tabular-nums">
+                      <input type="number" min={0} max={t.paxTotal} value={item.paxFaiz} aria-label={`Faiz pax for ${t.ref}`} disabled={busy || t.option === 1} className={`${fieldSm} !w-[3.75rem] tabular-nums`}
+                        onChange={e => { const n = Math.max(0, Math.min(t.paxTotal, Math.round(Number(e.target.value)) || 0)); change(p, { paxFaiz: n, paxHotel: t.paxTotal - n }); }} /> · {item.paxHotel}
+                      {p.nkerpPax && <span className="block text-xs text-amber-800">NKERP has {p.nkerpPax.faiz} · {p.nkerpPax.hotel}</span>}</td>
+                    <td className="px-3 py-3 text-[13px] leading-snug min-w-[10rem]">
+                      {p.blockers.length ? <span className={chip('wait')}>Cannot be approved yet</span> : p.over.length ? <span className={chip('bad')}>Over the limit</span>
+                        : item.paxFaiz ? <span className={chip('ok')}>Fits</span> : <span className={chip()}>Hotel: no Faiz places</span>}
+                      {p.blockers.map(x => <span key={x} className="block mt-1 text-amber-800">{x}</span>)}
+                      {worst && <span className="block mt-1 text-rose-700 tabular-nums">{CITY_NAME[worst.city]} {fmtDay(worst.date)}: {worst.after} / {worst.limit}{p.over.length > 1 ? `, and ${p.over.length - 1} more` : ''}</span>}
+                      {requestChanged(asked, item) && <span className="block mt-1 text-amber-800">{asked.source === 'edited' ? 'Saved dates' : asked.source === 'previous' ? 'Approved before' : 'Asked for'}: {fmtSegments(asked.segments)}</span>}
+                      {p.confirm.length > 0 && <span className="block mt-1 text-amber-800" title={p.confirm.join(' ')}>The chat dates were interpreted: check the chat box.</span>}
+                      {item.modifiedOn !== t.modifiedOn && <span className="block mt-1 text-amber-800">NKERP changed this Tour ID after it was planned: check its dates and pax.</span>}
+                    </td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Card title="4. Daily capacity with this plan (Faiz pax)">
+          <CardNote><span className="font-semibold text-stone-800">Approved now</span> is NKERP's count at the last read. <span className="font-semibold text-stone-800">After</span> adds this plan (a re-approval replaces what it held). <span className="font-semibold text-stone-800">Others waiting</span> are new Tour IDs awaiting approval that are not in this plan; they are not counted in After. Transfer days count in both cities.
+            {unread.length > 0 && <span className="block mt-1 text-amber-800">NKERP's count was not read for {fmtDay(unread[0].date)}{unread.length > 1 ? ' and other days' : ''} (shown as —), so the plan is not checked on those days.</span>}</CardNote>
+          <div className="overflow-auto max-h-[520px]">
+            <table className="min-w-full text-[13px]">
+              <thead className={`${thead} sticky top-0`}>
+                <tr><th rowSpan={2} className={`${th} !px-4 sm:!px-5 align-bottom`}>Date</th>
+                  {(['NAJAF', 'KARBALA'] as City[]).map(c => <th key={c} colSpan={5} className="text-center font-semibold px-3 pt-2.5 pb-1 border-l border-stone-200 text-stone-800 tabular-nums">{CITY_NAME[c]} <span className="font-normal text-stone-500">limit {settings.limits[c]}</span></th>)}</tr>
+                <tr>{(['NAJAF', 'KARBALA'] as City[]).flatMap(c => ['Approved now', 'This plan', 'After', 'Free', 'Others waiting'].map((h, i) => <th key={c + h} className={`text-right font-medium px-3 pb-2 whitespace-nowrap ${i === 0 ? 'border-l border-stone-200' : ''}`}>{h}</th>))}</tr>
+              </thead>
+              <tbody>{[...new Set(days.map(d => d.date))].map(date => (
+                <tr key={date} className="border-t border-stone-200 hover:bg-stone-50">
+                  <td className="px-4 sm:px-5 py-2 whitespace-nowrap text-stone-800 tabular-nums">{fmtDay(date)}</td>
+                  {(['NAJAF', 'KARBALA'] as City[]).flatMap(c => {
+                    const d = days.find(x => x.date === date && x.city === c)!;
+                    const free = d.after === null ? undefined : d.limit - d.after;
+                    return [d.now, d.plan, d.after, free, d.waiting].map((v, i) => (
+                      <td key={c + i} className={`px-3 py-2 text-right tabular-nums ${i === 0 ? 'border-l border-stone-200' : ''} ${i === 2 ? 'font-semibold text-stone-950' : i === 3 ? freeTone(free, d.limit) : i === 4 ? 'text-stone-500' : 'text-stone-700'}`}>{v ?? '—'}</td>
+                    ));
+                  })}
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Card title="5. Keep or approve this plan">
+          <div className="px-4 sm:px-5 py-4 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); onSave(name.trim(), items); }}>
+              <label className="block"><span className={fieldLabel}>Plan name</span>
+                <input value={name} onChange={e => setName(e.target.value)} maxLength={80} placeholder="For example: 12 Dec arrivals, Najaf first" className={`${field} sm:!w-80`} /></label>
+              <button type="submit" className={btn.secondary} disabled={busy || !name.trim()}><Save className="w-4 h-4 text-brand-700" />{exists ? 'Replace saved plan' : 'Save plan'}</button>
+            </form>
+            <div className="lg:text-right">
+              <button type="button" className={`${btn.primary} max-md:w-full`} disabled={busy || !ready.length} onClick={() => onApprove(ready)}><Send className="w-4 h-4" />Approve this plan in NKERP ({ready.length})</button>
+              <p className="mt-1.5 text-[13px] text-stone-600">{ready.length < items.length && <span className="text-amber-800">{tours(items.length - ready.length)} cannot be approved yet and would be left out. </span>}You confirm the list before anything is sent.</p>
+            </div>
+          </div>
+        </Card>
+      </>}
+    </div>
+  );
+};
+
 // ------------------------------------------------------------------------------------------------ view
 
 export const ApprovalsView: React.FC = () => {
@@ -1057,6 +1311,8 @@ export const ApprovalsView: React.FC = () => {
   // Tour IDs edited in the Awaiting list stay there while you work on them, even once they become ready.
   const [stay, setStay] = useState<Set<number>>(new Set());
   const [picks, setPicks] = useState<Record<string, ApplicantPick>>({});
+  /** The What-If plan being worked on: kept apart from the lists' own dates and drafts. */
+  const [whatIf, setWhatIf] = useState<WhatIfItem[]>([]);
   const [approvedBusy, setApprovedBusy] = useState<'search' | number | null>(null);
   // The approver's name for the change history: kept in this browser only.
   const [adminName, setAdminName] = useState(() => { try { return localStorage.getItem('approvals-admin-name') ?? ''; } catch { return ''; } });
@@ -1085,20 +1341,8 @@ export const ApprovalsView: React.FC = () => {
   /** The planner's records with the approver's unsaved dates and accommodation in them, so the plan recalculates at once. */
   const draftRecords = useMemo(() => {
     if (!state) return {};
-    const records: Record<string, ApprovalRecord> = { ...state.records };
-    const tourOf = (id: string): ApprovalTour | undefined => state.snapshot.tours.find(t => String(t.id) === id) ?? state.approved?.open[id]?.tour;
-    const base = (id: string, tour: ApprovalTour) => records[id] ?? { id: tour.id, ref: tour.ref, office: tour.office, status: 'new', firstSeenAt: '', lastSeenAt: '', history: [] } as ApprovalRecord;
-    for (const [id, segments] of Object.entries(drafts)) {
-      const tour = tourOf(id);
-      if (tour) records[id] = { ...base(id, tour), edits: { segments, at: '', modifiedOn: tour.modifiedOn } };
-    }
-    for (const [id, v] of Object.entries(accDrafts)) {
-      const tour = tourOf(id);
-      if (!tour) continue;
-      const nk = records[id]?.accommodation?.nkerp ?? { faiz: tour.paxFaiz, hotel: tour.paxHotel };
-      records[id] = { ...base(id, tour), accommodation: { paxFaiz: v.faiz, paxHotel: v.hotel, at: '', modifiedOn: tour.modifiedOn, nkerp: nk } };
-    }
-    return records;
+    const tours = [...state.snapshot.tours, ...Object.values(state.approved?.open ?? {}).map(o => o.tour)];
+    return overlayRecords(state.records, tours, drafts, accDrafts);
   }, [state, drafts, accDrafts]);
   const plan = useMemo(() => state ? planApprovals(state.snapshot, draftRecords, settingsDraft ?? state.settings) : null, [state, draftRecords, settingsDraft]);
   // Approved Tour IDs opened for a change, planned with the queues: their old stays come out and the new ones go in.
@@ -1119,6 +1363,7 @@ export const ApprovalsView: React.FC = () => {
       awaiting: plans.filter(p => p.category === 'awaiting' || (stay.has(p.tour.id) && p.category === 'ready')),
       pending: plans.filter(p => p.category === 'pending-submission').sort((a, b) => a.submission.daysToArrival - b.submission.daysToArrival),
       remaining: plans.filter(p => !inProposal(p)),
+      whatif: plans.filter(p => p.recommendation !== 'done'),
       all: plans,
     };
   }, [plan, stay]);
@@ -1194,16 +1439,23 @@ export const ApprovalsView: React.FC = () => {
     catch (e) { setError(e instanceof Error ? e.message : 'The chat could not be read.'); }
   };
 
-  const sendApprovals = async (items: TourPlan[]) => {
+  /** Send one approval per Tour ID. A What-If plan's dates and pax are saved with each Tour ID first, as if entered in the lists. */
+  const sendApprovals = async (items: TourPlan[], fromWhatIf = false) => {
     setBusy(true);
     setBatch({ total: items.length, done: 0, results: [] });
     for (const p of items) {
       let result: { ref: string; state: string; message?: string };
       try {
         const id = String(p.tour.id);
-        // Dates typed in the list are saved with the Tour ID's history before they are sent.
-        if (drafts[id]) { setState(await saveApprovalEdit(p.tour.id, drafts[id], p.tour.modifiedOn, by)); setDrafts(d => { const n = { ...d }; delete n[id]; return n; }); }
-        if (accDrafts[id]) throw new Error('Save the accommodation change first.');
+        const planned = fromWhatIf ? whatIfChanges(p, state!.snapshot.tours.find(t => t.id === p.tour.id)!, state!.records[id]) : null;
+        // Dates typed in the list (or set in the plan) are saved with the Tour ID's history before they are sent.
+        const dates = planned ? planned.segments : drafts[id];
+        if (dates) setState(await saveApprovalEdit(p.tour.id, dates, p.tour.modifiedOn, by));
+        if (dates || planned) setDrafts(d => { const n = { ...d }; delete n[id]; return n; });
+        if (planned) {
+          if (planned.pax) setState(await saveApprovalAccommodation(p.tour.id, planned.pax.faiz, planned.pax.hotel, by));
+          setAccDrafts(d => { const n = { ...d }; delete n[id]; return n; });
+        } else if (accDrafts[id]) throw new Error('Save the accommodation change first.');
         const faizApplicants = await faizApplicantsFor(p);
         const s = await approveInNkerp(p.tour.id, p.segments, p.tour.modifiedOn, by, faizApplicants);
         setState(s);
@@ -1245,7 +1497,7 @@ export const ApprovalsView: React.FC = () => {
       },
     });
   };
-  const askApprove = (items: TourPlan[]) => {
+  const askApprove = (items: TourPlan[], fromWhatIf = false) => {
     const faiz = items.reduce((s, p) => s + p.tour.paxFaiz, 0);
     const warned = items.map(p => ({ p, warnings: approvalWarnings(p) }));
     const withWarnings = warned.filter(x => x.warnings.length).length;
@@ -1253,17 +1505,27 @@ export const ApprovalsView: React.FC = () => {
       title: items.length === 1 ? `Approve ${items[0].tour.ref} in NKERP?` : `Approve ${items.length} Tour IDs in NKERP?`,
       action: items.length === 1 ? 'Approve in NKERP' : `Approve ${items.length} in NKERP`,
       body: <>
-        <p>Each Tour ID is sent once, with these city stays. A result that does not come back is never sent again automatically.</p>
+        <p>{fromWhatIf && 'This approves your What-If plan: the dates and pax below are saved with each Tour ID, then sent. '}Each Tour ID is sent once, with these city stays. A result that does not come back is never sent again automatically.</p>
         <ul className="max-h-72 overflow-y-auto rounded-lg bg-stone-50 ring-1 ring-inset ring-stone-200 divide-y divide-stone-200 text-[13px] leading-relaxed">
           {warned.map(({ p, warnings }) => <li key={p.tour.id} className="px-3.5 py-2"><span className="font-semibold text-stone-950 tabular-nums">{p.tour.ref}</span> · {p.tour.office} · {p.tour.paxFaiz} Faiz / {p.tour.paxHotel} hotel<br />{fmtSegments(p.segments)}{p.tour.reapproval ? ' · re-approval' : ''}{p.category === 'awaiting' ? ' · awaiting' : ''}
             {warnings.length > 0 && <ul className="mt-1 space-y-0.5 text-amber-800">{warnings.map((w, i) => <li key={i} className="flex gap-1.5"><AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />{w}</li>)}</ul>}</li>)}
         </ul>
         <p className="text-[13px] text-stone-600 tabular-nums">{faiz} Faiz pax in total.</p>
+        {fromWhatIf && items.some(p => p.nkerpPax && p.tour.paxFaiz > 0 && p.tour.paxHotel > 0) && <p className="flex gap-2 text-amber-800"><AlertTriangle className="w-4 h-4 mt-1 shrink-0" />Part of a group moves between Faiz and hotel. If NKERP asks which applicants get Faiz accommodation, those already marked Faiz are taken first. To choose them yourself, leave that Tour ID out and approve it from its own list.</p>}
         {withWarnings > 0 && <p className="flex gap-2 text-amber-800"><AlertTriangle className="w-4 h-4 mt-1 shrink-0" />{withWarnings} of these carry warnings (above). They do not block approval; approving them is your decision.</p>}
         <p className="text-[13px] text-stone-600">Recorded as approved by <span className="font-semibold text-stone-900">{by || 'name not given'}</span>{by ? '' : ' (enter your name under Planning settings)'}.</p>
       </>,
-      onConfirm: () => void sendApprovals(items),
+      onConfirm: () => void sendApprovals(items, fromWhatIf),
     });
+  };
+
+  const saveWhatIf = async (name: string, items: WhatIfItem[] | null) => {
+    setBusy(true);
+    try {
+      setState(await saveWhatIfPlan(name, items, by));
+      setNotice(items ? `What-If plan "${name}" saved. Nothing was sent to NKERP.` : `What-If plan "${name}" deleted.`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'The plan could not be saved.'); }
+    finally { setBusy(false); }
   };
 
   const saveSettings = async (next: ApprovalSettings) => {
@@ -1459,13 +1721,13 @@ export const ApprovalsView: React.FC = () => {
 
       {/* Tabs */}
       <div className="border-b border-stone-300 overflow-x-auto overflow-y-hidden" role="tablist" aria-label="Approval lists">
-        <div className="flex min-w-max gap-1 xl:max-[1439px]:gap-0">
+        <div className="flex min-w-max gap-1 xl:max-[1639px]:gap-0">
           {SECTIONS.map(x => {
-            const n = x.id === 'proposal' ? lists.proposal.length : x.id === 'reapproval' ? lists.reapproval.length : x.id === 'awaiting' ? lists.awaiting.length : x.id === 'pending' ? lists.pending.length : x.id === 'all' ? lists.all.length : x.id === 'approved' ? approvedTours.length || null : null;
+            const n = x.id === 'proposal' ? lists.proposal.length : x.id === 'reapproval' ? lists.reapproval.length : x.id === 'awaiting' ? lists.awaiting.length : x.id === 'pending' ? lists.pending.length : x.id === 'whatif' ? whatIf.length || null : x.id === 'all' ? lists.all.length : x.id === 'approved' ? approvedTours.length || null : null;
             const on = section === x.id;
             return (
               <button key={x.id} type="button" role="tab" aria-selected={on} onClick={() => setSection(x.id)}
-                className={`relative h-11 px-2.5 xl:max-[1439px]:px-2 text-sm whitespace-nowrap cursor-pointer transition inline-flex items-center gap-1.5 border-b-2 -mb-px ${on ? 'border-brand-700 text-stone-950 font-semibold' : 'border-transparent text-stone-600 font-medium hover:text-stone-950 hover:border-stone-300'}`}>
+                className={`relative h-11 px-2.5 xl:max-[1639px]:px-2 xl:max-[1535px]:text-[13px] text-sm whitespace-nowrap cursor-pointer transition inline-flex items-center gap-1.5 border-b-2 -mb-px ${on ? 'border-brand-700 text-stone-950 font-semibold' : 'border-transparent text-stone-600 font-medium hover:text-stone-950 hover:border-stone-300'}`}>
                 {x.label}
                 {n !== null && <span className={`min-w-5 h-5 px-1.5 rounded-full text-[11px] font-medium leading-5 text-center tabular-nums ${on ? 'bg-brand-50 text-brand-800' : 'bg-stone-200/70 text-stone-600'}`}>{n}</span>}
               </button>
@@ -1487,7 +1749,7 @@ export const ApprovalsView: React.FC = () => {
         </div>
       )}
 
-      {selectedPlans.length > 0 && (
+      {selectedPlans.length > 0 && section !== 'whatif' && (
         <div className={`${card} sticky top-2 z-20 px-4 sm:px-5 py-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between`} role="region" aria-label="Selected Tour IDs">
           <p className="text-sm text-stone-800 tabular-nums"><span className="font-semibold text-stone-950">{selectedPlans.length} selected</span> · {selectedPlans.reduce((n, p) => n + p.tour.paxFaiz, 0)} Faiz pax
             {(['ready', 'reapproval', 'awaiting', 'pending-submission'] as const).map(cat => {
@@ -1496,6 +1758,8 @@ export const ApprovalsView: React.FC = () => {
             })}</p>
           <div className="flex gap-2">
             <button type="button" className={btn.secondary} onClick={() => setSelected(new Set())}>Clear</button>
+            <button type="button" className={btn.secondary} disabled={busy} title="Try arrangements for these Tour IDs before approving them"
+              onClick={() => { setWhatIf(w => [...w, ...selectedPlans.filter(p => !w.some(i => i.id === p.tour.id)).map(itemOf)]); setSection('whatif'); }}><FlaskConical className="w-4 h-4" />Plan as What-If</button>
             {approveSelected}
           </div>
         </div>
@@ -1534,6 +1798,13 @@ export const ApprovalsView: React.FC = () => {
           <CardNote><span className="font-semibold text-stone-800 tabular-nums">Cut-off: {s.cutoffDays} days before arrival.</span> Outside the cut-off: wait for the Tour Operator. Inside it: the Tour ID is flagged for urgent follow-up; contact the Tour Operator from its NKERP chat box (or WhatsApp) until the dustbin sign disappears. The dustbin sign is a warning, not a restriction: you can still select and approve a Tour ID if required. Once it disappears the Tour ID moves to the normal approval lists. Their Faiz pax are kept free as buffer.</CardNote>
           <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} onPassengers={setPassengersOf} empty={none('Every Tour ID in the window has completed its submission.')} />
         </Card>
+      )}
+
+      {section === 'whatif' && (
+        <WhatIfSection state={state} records={draftRecords} settings={s} choices={shown} items={whatIf} onItems={setWhatIf} busy={busy}
+          empty={none('No Tour ID is waiting for approval.')} onSave={(name, items) => void saveWhatIf(name, items)} onApprove={plans => askApprove(plans, true)}
+          onDelete={name => setConfirm({ title: `Delete the plan "${name}"?`, action: 'Delete plan', onConfirm: () => void saveWhatIf(name, null),
+            body: <p>The saved What-If plan is removed for everyone. No Tour ID changes, here or in NKERP.</p> })} />
       )}
 
       {section === 'all' && (

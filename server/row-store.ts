@@ -14,7 +14,7 @@ import type { StorageDriver } from './accommodation-store.js';
 
 /** How each collection is split into rows. */
 export const ROW_COLLECTIONS: Record<string, 'array-id' | 'array' | 'map'> = {
-  reservations: 'array-id', rooms: 'array-id', slips: 'array-id', history: 'array',
+  reservations: 'array-id', rooms: 'array-id', slips: 'array-id', history: 'array', 'approval-what-ifs': 'array',
   'approval-records': 'map', 'removed-stays': 'map', 'approval-chat-cache': 'map', 'approval-detail-cache': 'map',
 };
 
