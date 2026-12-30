@@ -33,6 +33,11 @@ export interface Segment { city: City; start: string; end: string }
 
 export interface ChatMessage { text: string; at: string; sender: string; fromOperator: boolean }
 export interface TourEvent { event: string; remarks: string; by: string; at: string }
+/** NKERP's Tour History event for a Tour ID sent (back) for re-approval; its remarks are the reason given. */
+export const SENT_FOR_REAPPROVAL = 'Tour has been sent for re-approval';
+/** The latest time the Tour ID was sent for re-approval, with the reason. */
+export const lastReapprovalRequest = (events: TourEvent[]) =>
+  events.reduce<TourEvent | undefined>((last, e) => (e.event === SENT_FOR_REAPPROVAL && (!last || e.at >= last.at) ? e : last), undefined);
 
 /** One Tour ID as the planner sees it (collected from NKERP's Tour Admin queues). */
 export interface ApprovalTour {
@@ -194,8 +199,8 @@ export interface AccommodationChange { paxFaiz: number; paxHotel: number; at: st
 export interface Revision {
   at: string;
   by?: string;
-  /** What was changed: the planner's dates or accommodation, a re-approval of an approved Tour ID, or an approval. */
-  kind: 'dates' | 'accommodation' | 'approval' | 'approved-edit';
+  /** What was changed: the planner's dates or accommodation, a re-approval of an approved Tour ID, an approval, or a Tour ID sent back for re-approval. */
+  kind: 'dates' | 'accommodation' | 'approval' | 'approved-edit' | 'sent-back';
   original: { segments: Segment[]; paxFaiz: number; paxHotel: number };
   revised: { segments: Segment[]; paxFaiz: number; paxHotel: number };
   previousStatus: string;
@@ -1445,7 +1450,9 @@ export function paxChange(detail: Record<string, any>, pax?: PaxSplit | null): P
 }
 
 /** An NKERP applicant as the approval form's "Applicant Details" list shows it. */
-export interface Applicant { id: number; its: string; name: string; age: number | null; faiz: boolean; counted: boolean; infant: boolean }
+export interface Applicant { id: number; its: string; name: string; age: number | null; faiz: boolean; counted: boolean; infant: boolean;
+  /** The rest of what NKERP's own passenger list shows. */
+  dob: string; gender: string; dummy: boolean; lead: boolean; nationality: string }
 
 /**
  * Whether NKERP's approval form asks for each applicant's "Accommodation Required" before approving a new Faiz
@@ -1477,8 +1484,10 @@ const localStamp = (v: string) => { const ms = instantMs(v); return Number.isFin
  * Tour ID to NKERP's approval queue, where the planner then approves it again with the new dates and pax.
  * Built like the Update form: the form's values (less the fields the form drops, ModifiedOn among them), the
  * trip instants as they are, no reset of Ziyarat, transport, accommodation or Mawaid, and the current city stays.
+ * With `remarks` the Tour ID is only sent back for review: the form's mandatory Remarks carry the reason, which
+ * NKERP keeps in the Tour History, and an unsaved itinerary does not stop it (it only blocks the approval).
  */
-export function reopenPayload(status: Record<string, any>, opts: { linkedTourId?: number } = {}) {
+export function reopenPayload(status: Record<string, any>, opts: { linkedTourId?: number; remarks?: string } = {}) {
   const t = status;
   if (t.CurrentStatusId !== 2 || !t.IsActive || t.TimeZone !== 3) throw new Error('The tour is not approved in NKERP (or no longer active), so it cannot be reopened from the planner.');
   if (opts.linkedTourId || t.LinkTourId) throw new Error('Linked tour: change it in NKERP so the link is kept.');
@@ -1488,7 +1497,7 @@ export function reopenPayload(status: Record<string, any>, opts: { linkedTourId?
   const start = instantMs(t.StartDate), end = instantMs(t.EndDate);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) throw new Error('NKERP trip dates are missing.');
   const itinerary = Array.isArray(t.TransportItinerary) ? t.TransportItinerary : null;
-  if (itinerary && !itinerary.length) throw new Error('The itinerary is not saved in NKERP (the fly mark is not red).');
+  if (itinerary && !itinerary.length && !opts.remarks) throw new Error('The itinerary is not saved in NKERP (the fly mark is not red).');
   const leg = itinerary?.[0];
   if (leg && (itineraryOff(str0(leg.ArrivalDateTimeZone), localStamp(t.StartDate)) || itineraryOff(localStamp(t.EndDate), str0(leg.DepartureDateTimeZone)))) {
     throw new Error('NKERP would ask for the transport itinerary to be updated first (its times do not match the tour dates). Update it in NKERP, then try again.');
@@ -1505,6 +1514,7 @@ export function reopenPayload(status: Record<string, any>, opts: { linkedTourId?
   });
   const plans = Array.isArray(t.TourSubvenuePlan) ? t.TourSubvenuePlan : [];
   if (plans.length) body.TourSubvenuePlan = plans.map((r: Record<string, unknown>) => ({ ...r, planEndDate: r.EndDate }));
+  if (opts.remarks) body.Remarks = opts.remarks;
   return body;
 }
 const str0 = (v: unknown) => String(v ?? '');

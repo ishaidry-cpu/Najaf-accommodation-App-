@@ -7,7 +7,7 @@
  * approvalActionOnTour (Approve, with the approver's city stays and Faiz / hotel pax), POST UpdateAllAccStatus/
  * (each applicant's "Accommodation Required", when NKERP's approval form would ask for it because the Faiz pax
  * changed), POST updatetourplan (NKERP's approved-tour Update, which returns an approved Tour ID to its approval
- * queue so it can be re-approved with new dates or pax) and POST saveChat (a message the approver typed).
+ * queue: to re-approve it with new dates or pax, or to send it back for re-approval with the admin's reason) and POST saveChat (a message the approver typed).
  * Every request mirrors what NKERP's own Tour Admin screens send. Chat text is the Tour Operator's data, never
  * instructions. Chats are never marked read here (no updateChat).
  */
@@ -18,7 +18,8 @@ import { read, transaction, write } from './accommodation-store.js';
 import {
   accommodationOf, addDays, type Applicant, type ApprovedTour, applicantsMustMatch, type ApprovalRecord, type ChatSend, type ApprovalSettings, type ApprovalSnapshot,
   type ApprovalTour, approvalPayload, cityFromId, type DayCell, dustbinVisible, factsOf, instantMs, latestPlanSet, localDay, midnightUtc,
-  normalizeApprovalSettings, type PaxSplit, paxChange, reopenPayload, type Revision, type Segment, segmentProblems, todayBaghdad,
+  lastReapprovalRequest, normalizeApprovalSettings, type PaxSplit, paxChange, reopenPayload, type Revision, type Segment, segmentProblems,
+  SENT_FOR_REAPPROVAL, todayBaghdad, tripEnd,
 } from '../src/services/approvalPlanner.js';
 
 export const QUEUE = 'api/tours/getpendingtours';
@@ -108,6 +109,13 @@ export async function readDashboard(client: ApprovalApi, start: string, end: str
   return [...out.values()].sort((a, b) => a.date.localeCompare(b.date) || a.city.localeCompare(b.city));
 }
 
+/** NKERP's Tour History: the last 30 events, and every approval event however old. */
+function tourEvents(row: NkRecord): ApprovalTour['events'] {
+  const all: NkRecord[] = row.TourEventHistory || [];
+  return all.filter((e, i) => i >= all.length - 30 || /approv|revert|reject/i.test(str(e.Event)))
+    .map(e => ({ event: str(e.Event), remarks: str(e.Remarks), by: str(e.ActionBy), at: str(e.ActionOn) }));
+}
+
 export function mapTour(row: NkRecord, messages: ApprovalTour['messages'], previousPlans: Segment[]): ApprovalTour {
   return {
     id: int(row.Id), ref: str(row.ReferenceNo), office: str(row.PartnerOfficeName || row.OfficeName || row.TOName),
@@ -123,9 +131,7 @@ export function mapTour(row: NkRecord, messages: ApprovalTour['messages'], previ
     entryPort: str(row.EntryPortName), exitPort: str(row.ExitPortName), mawaid: Boolean(row.IsMawaidRequired),
     transport: Boolean(row.IsTransportRequired), cutOffDays: row.CutOffDays == null ? null : int(row.CutOffDays),
     remarks: str(row.TORemarks || row.Remarks),
-    events: (row.TourEventHistory || []).map((e: NkRecord) => ({ event: str(e.Event), remarks: str(e.Remarks),
-      by: str(e.ActionBy), at: str(e.ActionOn) })).slice(-30),
-    messages, previousPlans,
+    events: tourEvents(row), messages, previousPlans,
   };
 }
 
@@ -202,6 +208,8 @@ export async function collectApprovals(client: ApprovalApi, now = Date.now()) {
   const lastDay = tours.reduce((m, t) => (localDay(t.departureAt) > m ? localDay(t.departureAt) : m), to);
   const dashEnd = lastDay < addDays(today, 150) ? lastDay : addDays(today, 150);
   const dashboard = await readDashboard(client, addDays(today, -1), dashEnd);
+  // Sent back for re-approval while NKERP was being read: this pass may have read the queue before it was there.
+  tours.push(...snapshot().tours.filter(t => !tours.some(x => x.id === t.id) && instantMs(lastReapprovalRequest(t.events)?.at ?? '') > now));
   const snap: ApprovalSnapshot = { collectedAt: new Date(now).toISOString(), window: { from, to }, tours, dashboard, errors };
   transaction(() => {
     write('approval-chat-cache', keepChats);
@@ -243,6 +251,10 @@ export function mergeRecords(previous: Record<string, ApprovalRecord>, tours: Ap
       if (r.status !== 'approved' || r.approval?.state !== 'api_reported_approved') r.status = 'new';
       r.submittedFacts = facts;
     }
+    // Sent for re-approval again after the planner's last approval: a new round, so that approval no longer counts
+    // as "already sent" (it stays in the history).
+    const request = t.reapproval && r.approval ? lastReapprovalRequest(t.events) : undefined;
+    if (request && instantMs(request.at) > instantMs(r.approval!.at)) delete r.approval;
     // The approver's edits apply to the tour as it was; NKERP's later changes replace them.
     if (r.edits && r.edits.modifiedOn !== t.modifiedOn) {
       r.history.push({ at: stamp, kind: 'edits-cleared', note: 'NKERP changed the tour, so the approver\'s dates were reset.' });
@@ -273,6 +285,21 @@ export class ApprovalError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
 
+const applicantRows = (r: NkRecord): NkRecord[] => (Array.isArray(r.Applicants) ? r.Applicants : []).filter((a: NkRecord) => a && !a.IsCancellation);
+const applicantOf = (a: NkRecord): Applicant => ({
+  id: int(a.Id), its: str(a.User?.ITSId ?? a.ITSId), age: a.Age == null ? null : int(a.Age), infant: Boolean(a.IsInfant),
+  name: [a.User?.Title, a.User?.FirstName, a.User?.MiddleName, a.User?.LastName].map(str).filter(Boolean).join(' ') || str(a.FullName || a.Name),
+  faiz: int(a.AccomodationOptionId) === 2, counted: a.IsActive === true && a.IsInfant === false && a.IsDummy === false,
+  dob: str(a.DateOfBirth).slice(0, 10), gender: str(a.GenderName), dummy: Boolean(a.IsDummy), lead: Boolean(a.IsLead), nationality: str(a.Nationality),
+});
+
+/** A Tour ID's passenger list, as the chain icon on NKERP's tour list shows it. Read only. */
+export async function tourPassengers(client: ApprovalApi, id: number) {
+  const tour = knownTour(int(id));
+  if (!tour) throw new ApprovalError('This Tour ID is not in the planner. Refresh and try again.', 404);
+  return { passengers: applicantRows(await client.read(`api/tours/getApplicants/${tour.id}`)).map(applicantOf) };
+}
+
 /** NKERP's applicants for a tour, as its approval form reads them before a Faiz pax change. */
 export async function readApplicants(client: ApprovalApi, id: number) {
   const [countRaw, accRaw, listRaw] = await Promise.all([
@@ -280,14 +307,9 @@ export async function readApplicants(client: ApprovalApi, id: number) {
     client.readAny(`api/tours/getApplicantCountForAccommodation/${id}`),
     client.read(`api/tours/getApplicants/${id}`),
   ]);
-  const raw: NkRecord[] = (Array.isArray(listRaw.Applicants) ? listRaw.Applicants : []).filter((a: NkRecord) => a && !a.IsCancellation);
-  const applicants: Applicant[] = raw.map(a => ({
-    id: int(a.Id), its: str(a.User?.ITSId ?? a.ITSId), age: a.Age == null ? null : int(a.Age), infant: Boolean(a.IsInfant),
-    name: [a.User?.Title, a.User?.FirstName, a.User?.MiddleName, a.User?.LastName].map(str).filter(Boolean).join(' ') || str(a.FullName || a.Name),
-    faiz: int(a.AccomodationOptionId) === 2, counted: a.IsActive === true && a.IsInfant === false && a.IsDummy === false,
-  }));
+  const raw = applicantRows(listRaw);
   return {
-    raw, applicants,
+    raw, applicants: raw.map(applicantOf),
     // The form's own tests: any answer from getApplicantCount means applicants are added; the accommodation count is a number.
     hasApplicants: Boolean(countRaw), accommodationCount: typeof accRaw === 'number' ? accRaw : Number.NaN,
     faizApplicants: raw.filter(a => int(a.AccomodationOptionId) === 2).length,
@@ -533,14 +555,16 @@ export async function searchApproved(client: ApprovalApi, input: { q?: string; r
   return list;
 }
 
-/**
- * Open an approved Tour ID to change it: NKERP's current detail (approved city stays, pax, ModifiedOn) and chat.
- * Kept in the app so its dates and accommodation can be edited and its capacity impact planned.
- */
-export async function openApproved(client: ApprovalApi, input: { id: number }, now = Date.now()) {
-  const id = int(input.id);
+/** An approved Tour ID the app has read: from the Approved list, or opened for a change. */
+function approvedRow(id: number): ApprovalTour {
   const row = approvedList().tours.find(t => t.id === id) ?? approvedOpen()[String(id)]?.tour;
-  if (!row) throw new ApprovalError('Search the approved Tour IDs first, then open this one.', 404);
+  if (!row) throw new ApprovalError('Read the approved Tour IDs from NKERP first, then choose this one.', 404);
+  return row;
+}
+
+/** NKERP's current detail (city stays, pax, ModifiedOn, status) and chat for a Tour ID from the Approved list. */
+async function readTour(client: ApprovalApi, row: ApprovalTour) {
+  const id = row.id;
   const r = await client.read(`api/tours/getTourSubVenue/${id}`);
   const d = r.TourPlan;
   if (!d || int(d.Id) !== id) throw new ApprovalError('NKERP did not return this tour.', 502);
@@ -550,8 +574,18 @@ export async function openApproved(client: ApprovalApi, input: { id: number }, n
   const tour: ApprovalTour = { ...row, arrivalAt: str(d.StartDate) || row.arrivalAt, departureAt: str(d.EndDate) || row.departureAt,
     paxTotal: int(d.PaxCount ?? row.paxTotal), paxFaiz: int(d.PaxRequiredAcc ?? row.paxFaiz), paxHotel: int(d.PaxNotRequiredAcc ?? row.paxHotel),
     option: int(d.AccomodationOptionId ?? row.option), modifiedOn: str(d.ModifiedOn) || row.modifiedOn, messages, previousPlans: segments,
-    ...(Array.isArray(d.TransportItinerary) ? itineraryOf(d) : {}), reapproval: true, approvedEdit: true };
-  const opened: ApprovedTour = { tour, segments, statusId: int(d.CurrentStatusId), readAt: new Date(now).toISOString() };
+    ...(Array.isArray(d.TransportItinerary) ? itineraryOf(d) : {}), reapproval: true };
+  return { tour, segments, statusId: int(d.CurrentStatusId) };
+}
+
+/**
+ * Open an approved Tour ID to change it. Kept in the app so its dates and accommodation can be edited and its
+ * capacity impact planned.
+ */
+export async function openApproved(client: ApprovalApi, input: { id: number }, now = Date.now()) {
+  const id = int(input.id);
+  const { tour, segments, statusId } = await readTour(client, approvedRow(id));
+  const opened: ApprovedTour = { tour: { ...tour, approvedEdit: true }, segments, statusId, readAt: new Date(now).toISOString() };
   transaction(() => {
     const all = approvedOpen();
     // Keep the last 30 opened.
@@ -559,6 +593,102 @@ export async function openApproved(client: ApprovalApi, input: { id: number }, n
     write('approval-approved-open', Object.fromEntries(kept));
   });
   return opened;
+}
+
+const REOPEN_UNKNOWN = 'This Tour ID was already sent to NKERP to reopen and the answer is unknown. Check it in NKERP; it is not sent twice.';
+const reopenPending = (rec: ApprovalRecord | undefined, modifiedOn: string) =>
+  rec?.reopen?.modifiedOn === modifiedOn && ['sending', 'uncertain'].includes(rec.reopen.state);
+
+/** NKERP's current status of an approved Tour ID, and the approved-tour Update that returns it to the approval queue. */
+async function reopenRequest(client: ApprovalApi, tour: ApprovalTour, opts: { modifiedOn?: string; remarks?: string }) {
+  const { id } = tour;
+  const status = (await client.read(`api/tours/getTourStatus/${id}`)).TourPlan;
+  if (!status || int(status.Id) !== id) throw new ApprovalError('NKERP did not return this tour.', 502);
+  if (opts.modifiedOn !== undefined && str(status.ModifiedOn) !== opts.modifiedOn) throw new ApprovalError('NKERP changed this tour after you opened it. Open it again and check it.', 409);
+  if (!opts.remarks && !Array.isArray(status.TransportItinerary) && tour.itinerarySaved !== true) {
+    throw new ApprovalError('The itinerary is not saved in NKERP (the fly mark is not red), so the Tour ID cannot be re-approved.', 409);
+  }
+  const general = await client.read(`api/tours/getTourDetail/${id}`);
+  const exact = [general.Tour, general.TourDetailForAddApplicant].filter(x => x && int(x.Id) === id);
+  if (!exact.length) throw new ApprovalError('NKERP did not return the tour\'s link details.', 502);
+  try { return { status, payload: reopenPayload(status, { linkedTourId: int(exact[0].LinkTourId), remarks: opts.remarks }) }; }
+  catch (err) { throw new ApprovalError(err instanceof Error ? err.message : 'This tour cannot be reopened from the planner.'); }
+}
+
+type ReopenState = NonNullable<ApprovalRecord['reopen']>['state'];
+/** Send the approved-tour Update once, journaled. Returns the record when NKERP refused it or did not answer. */
+async function sendReopen(client: ApprovalApi, payload: Record<string, unknown>, journal: (state: ReopenState, message?: string) => ApprovalRecord) {
+  journal('sending');
+  try {
+    const r = await client.write(UPDATE_TOUR, payload);
+    if (r.ReturnStatus === false) return journal('refused', str(r.ReturnMessage) || 'NKERP did not accept the update.');
+  } catch (err) {
+    if (err instanceof Rejected) return journal('refused', err.message);
+    return journal('uncertain', err instanceof Error ? err.message : 'No response from NKERP.');
+  }
+  journal('sent');
+  return null;
+}
+
+/** Change an approved Tour ID's record. */
+const approvedRecord = (tour: ApprovalTour, stamp: string) => (fn: (rec: ApprovalRecord) => void) => transaction(() => {
+  const all = records();
+  const rec: ApprovalRecord = all[String(tour.id)] ?? { ...blankRecord(tour, stamp), status: 'approved' };
+  fn(rec);
+  all[String(tour.id)] = rec;
+  write('approval-records', all);
+  return rec;
+});
+
+/**
+ * Send an approved Tour ID back for re-approval with the admin's reason: NKERP's approved-tour Update with nothing
+ * changed but its Remarks, which NKERP keeps in the Tour History. Sent once. The Tour ID then moves from the
+ * Approved list to Re-approvals here at once, with its whole history; the next refresh reads it from NKERP's queue.
+ */
+export async function sendForReapproval(client: ApprovalApi, input: { id: number; remark: string; by?: string }, now = Date.now()) {
+  const id = int(input.id);
+  const remark = str(input.remark);
+  if (!remark) throw new ApprovalError('Enter the reason for sending this Tour ID for re-approval.');
+  if (remark.length > 500) throw new ApprovalError('The reason is too long (500 characters at most).');
+  const by = cleanName(input.by);
+  const tour: ApprovalTour = { ...approvedRow(id), approvedEdit: undefined };
+  // Finished trips are left out of the approval queues here, so the Tour ID would disappear.
+  if (tripEnd(tour) < addDays(todayBaghdad(now), -1)) throw new ApprovalError('This trip is over, so it cannot be sent for re-approval from here.', 409);
+  const { status, payload } = await reopenRequest(client, tour, { remarks: remark });
+  const modifiedOn = str(status.ModifiedOn);
+  if (reopenPending(records()[String(id)], modifiedOn)) throw new ApprovalError(REOPEN_UNKNOWN, 409);
+  const save = approvedRecord(tour, new Date(now).toISOString());
+  const stays = { segments: tour.previousPlans, paxFaiz: tour.paxFaiz, paxHotel: tour.paxHotel };
+  const stopped = await sendReopen(client, payload, (state, message) => save(rec => {
+    const at = new Date().toISOString();
+    const previousStatus = rec.status === 're-approved' ? 'Re-approved' : 'Approved';
+    rec.reopen = { state, at, modifiedOn, ...(message ? { message } : {}) };
+    rec.history = [...rec.history, { at, kind: `send-back-${state}`, note: [remark, message].filter(Boolean).join(' · '), ...(by ? { by } : {}) }];
+    if (state === 'sent') {
+      rec.approvedFacts = factsOf(tour);
+      delete rec.approval; delete rec.reviewedAt; delete rec.reviewedModifiedOn;
+      Object.assign(rec, { status: 'reapproval-pending', reapprovalSince: at });
+    }
+    if (state !== 'sending') {
+      addRevision(rec, { at, by, kind: 'sent-back', original: stays, revised: stays, previousStatus,
+        latestStatus: state === 'sent' ? 'Re-approval pending' : state === 'refused' ? `${previousStatus} (NKERP refused)` : 'Unknown: check NKERP',
+        note: `Reason: ${remark}${message ? ` · ${message}` : ''}` });
+    }
+  }));
+  if (stopped) return stopped;
+  // The queue entry until the next refresh reads NKERP's own; NKERP stamped a new ModifiedOn, which an approval must carry.
+  let fresh = tour;
+  try { fresh = (await readTour(client, tour)).tour; } catch { /* the next refresh reads it */ }
+  const event = { event: SENT_FOR_REAPPROVAL, remarks: remark, by: by ?? '', at: new Date().toISOString() };
+  transaction(() => {
+    const snap = snapshot();
+    write('approval-snapshot', { ...snap, tours: [...snap.tours.filter(t => t.id !== id), { ...fresh, reapproval: true, events: [...tour.events, event] }] });
+    const list = approvedList();
+    write('approval-approved-list', { ...list, tours: list.tours.filter(t => t.id !== id) });
+    const { [String(id)]: _, ...open } = approvedOpen();
+    write('approval-approved-open', open);
+  });
+  return records()[String(id)];
 }
 
 /**
@@ -575,41 +705,21 @@ export async function reapproveApproved(client: ApprovalApi, input: { id: number
   if (!opened) throw new ApprovalError('Open this approved Tour ID again from the search, then try again.', 404);
   const tour = opened.tour;
   const current = records()[String(id)];
-  const flow = current?.reopen;
-  if (flow && flow.modifiedOn === str(input.modifiedOn) && ['sending', 'uncertain'].includes(flow.state)) {
-    throw new ApprovalError('This Tour ID was already sent to NKERP to reopen and the answer is unknown. Check it in NKERP; it is not sent twice.', 409);
-  }
+  if (reopenPending(current, str(input.modifiedOn))) throw new ApprovalError(REOPEN_UNKNOWN, 409);
   const segments = (input.segments || []).map(s => ({ city: s.city, start: str(s.start), end: str(s.end) }));
-  const status = (await client.read(`api/tours/getTourStatus/${id}`)).TourPlan;
-  if (!status || int(status.Id) !== id) throw new ApprovalError('NKERP did not return this tour.', 502);
-  if (str(status.ModifiedOn) !== str(input.modifiedOn)) throw new ApprovalError('NKERP changed this tour after you opened it. Open it again and check it.', 409);
-  if (!Array.isArray(status.TransportItinerary) && tour.itinerarySaved !== true) {
-    throw new ApprovalError('The itinerary is not saved in NKERP (the fly mark is not red), so the Tour ID cannot be re-approved.', 409);
-  }
-  const general = await client.read(`api/tours/getTourDetail/${id}`);
-  const exact = [general.Tour, general.TourDetailForAddApplicant].filter(x => x && int(x.Id) === id);
-  if (!exact.length) throw new ApprovalError('NKERP did not return the tour\'s link details.', 502);
+  const { status, payload: reopen } = await reopenRequest(client, tour, { modifiedOn: str(input.modifiedOn) });
   const problems = segmentProblems(segments, localDay(status.StartDate), localDay(status.EndDate));
   if (problems.length) throw new ApprovalError(problems.join(' '));
-  let reopen: Record<string, unknown>;
-  try { reopen = reopenPayload(status, { linkedTourId: int(exact[0].LinkTourId) }); }
-  catch (err) { throw new ApprovalError(err instanceof Error ? err.message : 'This tour cannot be reopened from the planner.'); }
   const acc = accommodationOf(tour, current);
   const pax = acc ? { faiz: acc.paxFaiz, hotel: acc.paxHotel } : null;
   try { paxChange(status, pax); } catch (err) { throw new ApprovalError(err instanceof Error ? err.message : 'The Faiz / hotel pax do not fit the tour.'); }
 
   const original = { segments: opened.segments, paxFaiz: tour.paxFaiz, paxHotel: tour.paxHotel };
   const revised = { segments, paxFaiz: pax?.faiz ?? tour.paxFaiz, paxHotel: pax?.hotel ?? tour.paxHotel };
-  const save = (fn: (rec: ApprovalRecord) => void) => transaction(() => {
-    const all = records();
-    const rec: ApprovalRecord = all[String(id)] ?? { ...blankRecord(tour, stamp), status: 'approved' };
-    fn(rec);
-    all[String(id)] = rec;
-    write('approval-records', all);
-    return rec;
-  });
-  const reopenState = (state: NonNullable<ApprovalRecord['reopen']>['state'], message?: string) => save(rec => {
+  const save = approvedRecord(tour, stamp);
+  const reopenState = (state: ReopenState, message?: string) => save(rec => {
     const at = new Date().toISOString();
+    if (state === 'sent') delete rec.approval; // a new round: the last approval no longer counts as "already sent"
     rec.reopen = { state, at, modifiedOn: str(input.modifiedOn), ...(message ? { message } : {}) };
     rec.history = [...rec.history, { at, kind: `reopen-${state}`, note: message, ...(by ? { by } : {}) }];
     if (state !== 'sending' && state !== 'sent') {
@@ -617,15 +727,8 @@ export async function reapproveApproved(client: ApprovalApi, input: { id: number
         latestStatus: state === 'refused' ? 'Approved (NKERP refused the change)' : 'Unknown: check NKERP', ...(message ? { note: message } : {}) });
     }
   });
-  reopenState('sending');
-  try {
-    const r = await client.write(UPDATE_TOUR, reopen);
-    if (r.ReturnStatus === false) return reopenState('refused', str(r.ReturnMessage) || 'NKERP did not accept the update.');
-  } catch (err) {
-    if (err instanceof Rejected) return reopenState('refused', err.message);
-    return reopenState('uncertain', err instanceof Error ? err.message : 'No response from NKERP.');
-  }
-  reopenState('sent');
+  const stopped = await sendReopen(client, reopen, reopenState);
+  if (stopped) return stopped;
   // NKERP should now show the Tour ID pending (re-)approval; approve it with the approver's changes.
   let detail: NkRecord | undefined;
   try { detail = (await client.read(`api/tours/getTourSubVenue/${id}`)).TourPlan; } catch { /* reported below */ }

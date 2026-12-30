@@ -11,8 +11,8 @@ import { settleRooms, stayRooms } from '../src/services/roomPeriods.js';
 import { generateSaifeeBurhani114Rooms, generateBadriRooms, reconcileOfficialSaifeeBurhaniRooms, pruneLegacyBadriRooms, deduplicateRooms } from '../src/services/storage.js';
 import type { Room } from '../src/types/index.js';
 import { applicantChoice, ApprovalError, approvalClient, approvedList, approvedOpen, approveTour, createApprovalRefresh, openApproved, reapproveApproved,
-  records as approvalRecords, reloadChat, saveAccommodation, saveEdit, saveReview, saveRemarks, searchApproved, sendChat,
-  settings as approvalSettings, snapshot as approvalSnapshot } from './nkerp-approvals.js';
+  records as approvalRecords, reloadChat, saveAccommodation, saveEdit, saveReview, saveRemarks, searchApproved, sendChat, sendForReapproval,
+  settings as approvalSettings, snapshot as approvalSnapshot, tourPassengers } from './nkerp-approvals.js';
 import { normalizeApprovalSettings } from '../src/services/approvalPlanner.js';
 import { recordSlip, SlipError, slips } from './slips.js';
 import { refreshReshuffle, ReshuffleError, reshuffleRunning, reshuffleSettings, reshuffleSnapshot, saveReshuffleSettings } from './reshuffle.js';
@@ -240,6 +240,7 @@ export function accommodationApi(onChange: () => void = () => {}) {
           }
           if (action === 'edit') { saveEdit(body as never); invalidate(); return json(approvalState()); }
           if (action === 'accommodation') { saveAccommodation(body as never); invalidate(); return json(approvalState()); }
+          if (action === 'passengers') return json(await tourPassengers(approvalClient(false, AbortSignal.timeout(60_000)), Number(body.id)));
           if (action === 'applicants') {
             return json(await applicantChoice(approvalClient(false, AbortSignal.timeout(60_000)), body as never));
           }
@@ -252,6 +253,12 @@ export function accommodationApi(onChange: () => void = () => {}) {
             await openApproved(approvalClient(false, AbortSignal.timeout(60_000)), body as never);
             invalidate();
             return json(approvalState());
+          }
+          if (action === 'approved/send-back') {
+            if (body.confirm !== true) return json({error:'Confirm sending it for re-approval first.'},400);
+            const record = await sendForReapproval(approvalClient(true), body as never);
+            invalidate();
+            return json({ record, ...approvalState() });
           }
           if (action === 'approved/reapprove') {
             if (body.confirm !== true) return json({error:'Confirm the re-approval first.'},400);

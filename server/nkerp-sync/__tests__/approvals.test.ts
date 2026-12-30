@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { withStore, type StorageDriver } from '../../accommodation-store.js';
 import { approveTour, collectApprovals, mergeRecords, records, type ApprovalApi, APPROVE, approvalReads, SAVE_CHAT, sendChat, snapshot,
-  saveAccommodation, UPDATE_APPLICANTS, UPDATE_TOUR, searchApproved, openApproved, reapproveApproved, saveEdit, saveRemarks } from '../../nkerp-approvals.js';
+  saveAccommodation, UPDATE_APPLICANTS, UPDATE_TOUR, searchApproved, openApproved, reapproveApproved, saveEdit, saveRemarks,
+  approvedList, approvedOpen, sendForReapproval, tourPassengers } from '../../nkerp-approvals.js';
 import { Rejected } from '../nkerpClient.js';
 import type { NkRecord } from '../types.js';
 
@@ -319,4 +320,101 @@ test('keeps the approver\'s remarks with the Tour ID for the awaiting-approvals 
   saveRemarks({ id: 101, remarks: '' });
   assert.equal(records()['101'].remarks, undefined);
   assert.throws(() => saveRemarks({ id: 999, remarks: 'x' }), /not in the latest approval queues/);
+}));
+
+const approvedFake = async (o: NkRecord = {}) => {
+  const nk = new FullFake();
+  const approvedRow = row({ CurrentStatusId: 2, ModifiedOn: '2026-11-25T10:00:00', IsRead: true,
+    TourEventHistory: [{ Event: 'Tour request has been approved', Remarks: 'ok', ActionBy: 'Admin', ActionOn: '2026-11-25T10:00:00' }],
+    TourSubvenuePlan: [{ Id: 9, SubvenueId: 4, StartDate: '2026-12-09T21:00:00', EndDate: '2026-12-13T21:00:00', IsActive: true }], ...o });
+  nk.queues.new = [];
+  nk.approvedRows = [approvedRow];
+  nk.detail = { ...approvedRow, NoOfDays: 5, Remarks: 'Old remark', PackageId: null, EntryPortId: 1, ExitPortId: 1 };
+  await collectApprovals(nk, now);
+  await searchApproved(nk, { refresh: true }, now);
+  return nk;
+};
+
+test('sends an approved Tour ID for re-approval with a required reason, moves it to the re-approvals and keeps its history', () => withStore(memory(), async () => {
+  const nk = await approvedFake({ TransportItinerary: [] }); // an unsaved itinerary does not stop sending it back
+  await openApproved(nk, { id: 101 }, now);
+  await assert.rejects(sendForReapproval(nk, { id: 101, remark: '  ' }, now), /Enter the reason/);
+  await assert.rejects(sendForReapproval(nk, { id: 101, remark: 'x'.repeat(501) }, now), /too long/);
+  await assert.rejects(sendForReapproval(nk, { id: 999, remark: 'x' }, now), /Read the approved Tour IDs/);
+  assert.deepEqual(nk.order, []);
+  const rec = await sendForReapproval(nk, { id: 101, remark: ' Najaf is full on 12 Dec ', by: 'Admin B' }, now);
+  assert.deepEqual(nk.order, [UPDATE_TOUR], 'one Update, no approval');
+  assert.equal((nk.writes[0] as NkRecord).Remarks, 'Najaf is full on 12 Dec', 'NKERP keeps the reason in its Tour History');
+  assert.equal(rec.status, 'reapproval-pending');
+  assert.equal(rec.approvedFacts?.segments[0].city, 'KARBALA');
+  const rev = rec.revisions!.at(-1)!;
+  assert.deepEqual([rev.kind, rev.by, rev.previousStatus, rev.latestStatus, rev.note], ['sent-back', 'Admin B', 'Approved', 'Re-approval pending', 'Reason: Najaf is full on 12 Dec']);
+  const t = snapshot().tours.find(x => x.id === 101)!;
+  assert.equal(t.reapproval, true);
+  assert.ok(!t.approvedEdit);
+  assert.equal(t.modifiedOn, '2026-11-28T09:00:00', 'an approval carries NKERP\'s new ModifiedOn');
+  assert.deepEqual(t.events.map(e => e.event), ['Tour request has been approved', 'Tour has been sent for re-approval']);
+  assert.equal(approvedList().tours.length, 0);
+  assert.deepEqual(approvedOpen(), {});
+  // A refresh reads it from NKERP's re-approval queue: same record, same history.
+  nk.queues.re = [{ ...nk.detail, TransportItinerary: row().TransportItinerary }];
+  const before = records()['101'].history.length;
+  await collectApprovals(nk, now + 60_000);
+  assert.equal(records()['101'].status, 'reapproval-pending');
+  assert.equal(records()['101'].history.length, before);
+}));
+
+test('a refused or unanswered send-back leaves the Tour ID approved, and an unanswered one is not sent twice', () => withStore(memory(), async () => {
+  const nk = await approvedFake();
+  nk.updateAnswer = () => ({ ReturnStatus: false, ReturnMessage: 'Locked' });
+  let rec = await sendForReapproval(nk, { id: 101, remark: 'Check dates' }, now);
+  assert.deepEqual([rec.reopen?.state, rec.reopen?.message, rec.status], ['refused', 'Locked', 'approved']);
+  nk.updateAnswer = () => { throw new Error('socket hang up'); };
+  rec = await sendForReapproval(nk, { id: 101, remark: 'Check dates' }, now);
+  assert.deepEqual([rec.reopen?.state, rec.status], ['uncertain', 'approved']);
+  await assert.rejects(sendForReapproval(nk, { id: 101, remark: 'Check dates' }, now), /not sent twice/);
+  assert.equal(nk.order.length, 2);
+  assert.equal(approvedList().tours.length, 1);
+  assert.equal(snapshot().tours.length, 0);
+}));
+
+test('does not send back a trip that is over', () => withStore(memory(), async () => {
+  const nk = await approvedFake({ StartDate: '2026-11-10T05:00:00', EndDate: '2026-11-14T05:00:00' });
+  await assert.rejects(sendForReapproval(nk, { id: 101, remark: 'Check' }, now), /trip is over/);
+  assert.deepEqual(nk.order, []);
+}));
+
+test('a Tour ID sent for re-approval again can be approved again; the same round is still never sent twice', () => withStore(memory(), async () => {
+  const nk = new FullFake();
+  const inQueue = (events: NkRecord[], modifiedOn: string) => { nk.queues.new = []; nk.detail = { ...nk.detail, ModifiedOn: modifiedOn }; nk.queues.re = [row({ IsReApproval: true, ModifiedOn: modifiedOn, TourEventHistory: events })]; };
+  const sentAt = (d: Date) => ({ Event: 'Tour has been sent for re-approval', Remarks: 'New dates', ActionBy: 'TO', ActionOn: d.toISOString().slice(0, 19) });
+  const first = sentAt(new Date(Date.now() - 3_600_000));
+  inQueue([first], 'm1');
+  await collectApprovals(nk, now);
+  assert.equal((await approveTour(nk, { id: 101, segments: SEGS, modifiedOn: 'm1' }, now)).status, 're-approved');
+  await collectApprovals(nk, now + 60_000); // NKERP still lists it for a moment
+  await assert.rejects(approveTour(nk, { id: 101, segments: SEGS, modifiedOn: 'm1' }, now), /already accepted/);
+  const history = records()['101'].history.length;
+  inQueue([first, sentAt(new Date(Date.now() + 3_600_000))], 'm2');
+  await collectApprovals(nk, now + 120_000);
+  assert.ok(records()['101'].history.length >= history, 'the earlier approval stays in the history');
+  assert.equal((await approveTour(nk, { id: 101, segments: SEGS, modifiedOn: 'm2' }, now)).status, 're-approved');
+  assert.equal(nk.order.filter(x => x === APPROVE).length, 2);
+}));
+
+test('reads a Tour ID\'s passenger list, and keeps every approval event of a long NKERP history', () => withStore(memory(), async () => {
+  const nk = new FullFake();
+  nk.queues.new = [row({ TourEventHistory: [{ Event: 'Tour request has been approved', ActionOn: '2026-10-01T00:00:00' },
+    ...Array.from({ length: 40 }, (_, i) => ({ Event: 'Room Allocation has been done', ActionOn: `2026-11-01T00:00:${i + 10}` }))] })];
+  await collectApprovals(nk, now);
+  assert.equal(snapshot().tours[0].events.length, 31);
+  assert.equal(snapshot().tours[0].events[0].event, 'Tour request has been approved');
+  nk.applicants = [
+    { Id: 1, User: { ITSId: '40001', FirstName: 'Zair', LastName: 'One' }, DateOfBirth: '1980-05-01T00:00:00', Age: 46, GenderName: 'Male', IsLead: true, AccomodationOptionId: 2, Nationality: 'India' },
+    { Id: 2, User: { ITSId: '40002', FirstName: 'Zair', LastName: 'Two' }, IsInfant: true, AccomodationOptionId: 3 },
+    { Id: 3, User: { ITSId: '40003', FirstName: 'Left' }, IsCancellation: true }];
+  const { passengers } = await tourPassengers(nk, 101);
+  assert.deepEqual(passengers.map(a => [a.its, a.name, a.dob, a.gender, a.lead, a.infant, a.faiz, a.nationality]),
+    [['40001', 'Zair One', '1980-05-01', 'Male', true, false, true, 'India'], ['40002', 'Zair Two', '', '', false, true, false, '']]);
+  await assert.rejects(tourPassengers(nk, 999), /not in the planner/);
 }));

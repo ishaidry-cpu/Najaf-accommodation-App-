@@ -26,6 +26,8 @@ export const saveApprovalAccommodation = (id: number, paxFaiz: number | null, pa
   call<ApprovalState>('/accommodation', { id, paxFaiz, paxHotel, by });
 export const loadApplicants = (id: number, paxFaiz: number) =>
   call<{ applicants: Applicant[]; mustMatch: boolean; hasApplicants: boolean }>('/applicants', { id, paxFaiz });
+/** The Tour ID's passenger list from NKERP. */
+export const loadPassengers = (id: number) => call<{ passengers: Applicant[] }>('/passengers', { id });
 export const saveApprovalRemarks = (id: number, remarks: string, by?: string) => call<ApprovalState>('/remarks', { id, remarks, by });
 export const saveApprovalReview = (id: number, reviewed: boolean) => call<ApprovalState>('/review', { id, reviewed });
 export const saveApprovalSettings = (settings: ApprovalSettings) => call<ApprovalState>('/settings', settings);
@@ -35,6 +37,8 @@ export const sendChatToNkerp = (id: number, message: string, by?: string) =>
   call<ApprovalState & { record: ApprovalRecord; visible: boolean | null }>('/chat', { id, message, by, confirm: true });
 export const reloadTourChat = (id: number) => call<ApprovalState>('/chat-read', { id });
 export const searchApprovedTours = (refresh = false) => call<ApprovalState>('/approved/search', { refresh });
+export const sendTourForReapproval = (id: number, remark: string, by?: string) =>
+  call<ApprovalState & { record: ApprovalRecord }>('/approved/send-back', { id, remark, by, confirm: true });
 export const openApprovedTour = (id: number) => call<ApprovalState>('/approved/open', { id });
 export const reapproveApprovedTour = (id: number, segments: Segment[], modifiedOn: string, by?: string, faizApplicants?: number[]) =>
   call<ApprovalState & { record: ApprovalRecord }>('/approved/reapprove', { id, segments, modifiedOn, by, faizApplicants, confirm: true });

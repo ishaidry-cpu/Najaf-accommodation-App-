@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRight, Download, BadgeCheck, Ban, CalendarCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Flag, FolderOpen,
-  History, Hotel, Info, Copy, Loader2, MessageSquare, Navigation, NavigationOff, RefreshCw, Repeat2, RotateCcw, Save, Search, Send, Trash2,
+  AlertTriangle, ArrowRight, Download, BadgeCheck, Ban, CalendarCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Flag, FolderOpen, Link2,
+  History, Hotel, Info, Copy, Loader2, MessageSquare, Navigation, NavigationOff, RefreshCw, Repeat2, RotateCcw, Save, Send, Trash2,
   Users, X,
 } from 'lucide-react';
 import {
@@ -10,14 +10,17 @@ import {
 } from './ui';
 import {
   type Applicant, type ApprovalPlan, type ApprovalRecord, type ApprovalSettings, type ApprovalTour, approvalWarnings, CHANGE_CATEGORIES, chatTemplates, CITY_NAME, type City, cityNights,
-  fmtDay, fmtSegments, followUpMessage, fromSubvenueDates, inProposal, needsFollowUp, officeFollowUps, localDay, localTime, cityReport, type PaxSplit, planApprovals, reapprovalStatus,
+  fmtDay, fmtSegments, followUpMessage, fromSubvenueDates, inProposal, lastReapprovalRequest, needsFollowUp, officeFollowUps, localDay, localTime, cityReport, type PaxSplit, planApprovals, reapprovalStatus,
   type Revision, type Segment, type SegmentSource, segmentProblems, type SubvenueDates, suggestion, toSubvenueDates, type TourPlan, tripEnd,
-  tripStart,
+  type TourEvent, tripStart,
 } from '../services/approvalPlanner';
 import {
   type ApprovalState, approveInNkerp, loadApplicants, loadApprovals, openApprovedTour, reapproveApprovedTour, refreshApprovals, reloadTourChat,
   saveApprovalAccommodation, saveApprovalEdit, saveApprovalRemarks, saveApprovalReview, saveApprovalSettings, searchApprovedTours, sendChatToNkerp,
+  sendTourForReapproval,
 } from '../services/approvalsApi';
+import { APPROVAL_STATUSES, approvalStatus, isFiltered, type ListFilters, type ListRow, listTours, NO_FILTERS } from '../services/approvalList';
+import { FilterBar, PassengersButton, PassengersDialog, SendBackDialog } from './ApprovalListTools';
 import { ApprovalExportDialog } from './ApprovalExportDialog';
 import { awaitingApproval } from '../services/approvalExport';
 
@@ -57,6 +60,8 @@ const RecChip: React.FC<{ plan: TourPlan }> = ({ plan: p }) => (
     {p.recommendation === 'done' && <CheckCircle2 className="w-3 h-3" />}{REC_STYLE[p.recommendation].label}
   </span>
 );
+const planRow = (p: TourPlan): ListRow => ({ tour: p.tour, status: approvalStatus(p), next: REC_STYLE[p.recommendation].label });
+const approvedRow = (t: ApprovalTour): ListRow => ({ tour: t, status: lastReapprovalRequest(t.events) ? 'Re-approved' : 'Approved' });
 const REAPPROVAL_TONE: Record<ReturnType<typeof reapprovalStatus>, ChipTone> = { Approved: 'ok', Reviewed: 'info', Pending: 'wait' };
 const KIND_LABEL: Record<TourPlan['kind'], string> = { faiz: 'Faiz', hotel: 'Hotel', mixed: 'Faiz + hotel', preferred: 'Preferred' };
 
@@ -339,15 +344,24 @@ const ImpactTable: React.FC<{ plan: TourPlan }> = ({ plan }) => {
 export interface ApplicantPick { loading: boolean; error?: string; list?: Applicant[]; mustMatch?: boolean; chosen: number[]; forFaiz: number }
 
 const REVISION_KIND: Record<Revision['kind'], string> = {
-  dates: 'City dates', accommodation: 'Accommodation', approval: 'Approval', 'approved-edit': 'Change to an approved Tour ID',
+  dates: 'City dates', accommodation: 'Accommodation', approval: 'Approval', 'approved-edit': 'Change to an approved Tour ID', 'sent-back': 'Sent for re-approval',
+};
+/** The reason a Tour ID came (back) for re-approval; NKERP's own filler text is not a reason. */
+const reapprovalReason = (t: ApprovalTour) => {
+  const e = lastReapprovalRequest(t.events);
+  return e && e.remarks && e.remarks !== 'Tour has been updated' ? e : undefined;
+};
+const ReapprovalReason: React.FC<{ tour: ApprovalTour; className?: string }> = ({ tour, className = '' }) => {
+  const e = reapprovalReason(tour);
+  return e ? <span className={`block break-words ${className}`}><span className="text-stone-500">Reason: </span>{e.remarks}{e.by && <span className="text-stone-500"> ({e.by}, {fmtDay(localDay(e.at))})</span>}</span> : null;
 };
 const paxText = (x: { paxFaiz: number; paxHotel: number }) => `${x.paxFaiz} Faiz / ${x.paxHotel} hotel`;
 
-/** Every change made from the planner, latest first: original and revised details, who, when and the status. */
-const ChangeHistory: React.FC<{ record?: ApprovalRecord }> = ({ record }) => {
+/** Every change made from the planner, latest first (original and revised details, who, when, status), and NKERP's Tour History. */
+const ChangeHistory: React.FC<{ record?: ApprovalRecord; events: TourEvent[] }> = ({ record, events }) => {
   const revisions = [...(record?.revisions ?? [])].reverse();
   const log = [...(record?.history ?? [])].reverse();
-  if (!revisions.length && !log.length) return null;
+  if (!revisions.length && !log.length && !events.length) return null;
   return (
     <div>
       <h3 className={`${subhead} mb-2 flex items-center gap-2`}><History className="w-4 h-4 text-stone-500" />Change and approval history</h3>
@@ -356,8 +370,8 @@ const ChangeHistory: React.FC<{ record?: ApprovalRecord }> = ({ record }) => {
           {revisions.map((r, i) => (
             <li key={i} className="px-3.5 py-2.5">
               <span className="block text-xs text-stone-500 tabular-nums">{when(r.at)} · {r.by || 'name not given'} · <span className="font-medium text-stone-700">{REVISION_KIND[r.kind]}</span></span>
-              <span className="block text-stone-700"><span className="text-stone-500">Original: </span>{fmtSegments(r.original.segments)} · {paxText(r.original)}</span>
-              <span className="block text-stone-950"><span className="text-stone-500">Revised: </span>{fmtSegments(r.revised.segments)} · {paxText(r.revised)}</span>
+              <span className="block text-stone-700"><span className="text-stone-500">{r.kind === 'sent-back' ? 'Approved' : 'Original'}: </span>{fmtSegments(r.original.segments)} · {paxText(r.original)}</span>
+              {r.kind !== 'sent-back' && <span className="block text-stone-950"><span className="text-stone-500">Revised: </span>{fmtSegments(r.revised.segments)} · {paxText(r.revised)}</span>}
               <span className="block text-stone-700"><span className="text-stone-500">Status: </span>{r.previousStatus} <ArrowRight className="inline w-3 h-3 -mt-0.5 text-stone-500" /> <span className="font-medium text-stone-900">{r.latestStatus}</span></span>
               {r.note && <span className="block text-stone-600">{r.note}</span>}
             </li>
@@ -369,6 +383,14 @@ const ChangeHistory: React.FC<{ record?: ApprovalRecord }> = ({ record }) => {
           <summary className="cursor-pointer text-stone-600 hover:text-stone-950">Full log ({log.length})</summary>
           <ul className="mt-1.5 space-y-0.5 text-stone-600 max-h-48 overflow-y-auto">
             {log.map((h, i) => <li key={i} className="tabular-nums"><span className="text-stone-500">{when(h.at)}</span> · {h.kind.replace(/-/g, ' ')}{h.by ? ` · ${h.by}` : ''}{h.note ? `: ${h.note}` : ''}</li>)}
+          </ul>
+        </details>
+      )}
+      {events.length > 0 && (
+        <details className="mt-2 text-[13px]">
+          <summary className="cursor-pointer text-stone-600 hover:text-stone-950">NKERP tour history ({events.length})</summary>
+          <ul className="mt-1.5 space-y-1 text-stone-600 max-h-64 overflow-y-auto">
+            {[...events].reverse().map((e, i) => <li key={i} className="tabular-nums break-words"><span className="text-stone-500">{when(e.at)}</span> · <span className="text-stone-900">{e.event || 'Updated'}</span>{e.by ? ` · ${e.by}` : ''}{e.remarks && e.remarks !== e.event ? `: ${e.remarks}` : ''}</li>)}
           </ul>
         </details>
       )}
@@ -639,6 +661,7 @@ const TourDetail: React.FC<{
                   <dd className="text-stone-900">{fmtSegments(p.segments)} · {t.paxFaiz} Faiz · {t.paxHotel} hotel · {fmtDay(tripStart(t))}–{fmtDay(tripEnd(t))}</dd>
                 </div>
               </dl>
+              <ReapprovalReason tour={t} className="mt-2 text-[13px] leading-relaxed text-stone-900" />
               {p.changes.length ? (
                 <ul className="mt-3 pt-3 border-t border-amber-200 space-y-1.5">
                   {p.changes.map((c, i) => (
@@ -657,7 +680,7 @@ const TourDetail: React.FC<{
 
           <ChatPanel plan={p} text={chatText} onText={setChatText} onSend={onSendChat} onReload={onReloadChat} busy={busy} composerRef={composerRef} />
 
-          <ChangeHistory record={p.record} />
+          <ChangeHistory record={p.record} events={t.events} />
 
           {needsFollowUp(p) && <WhatsAppBox title="WhatsApp message to the Tour Operator" message={followUpMessage(p)} note="Copy it into the Tour Operator's WhatsApp chat; WhatsApp is not sent from the app." />}
         </div>
@@ -729,7 +752,9 @@ const TourTable: React.FC<{
   empty: string;
   /** Show the four subvenue dates as editable columns. */
   dates?: { drafts: Record<string, Segment[]>; onDates: (p: TourPlan, segments: Segment[] | undefined) => void; onSave: (p: TourPlan) => void; busy: boolean };
-}> = ({ plans, selectable, selected, onToggle, onToggleAll, expanded, onExpand, renderDetail, empty, dates }) => {
+  /** Show the chain icon that opens a Tour ID's passenger list. */
+  onPassengers?: (t: ApprovalTour) => void;
+}> = ({ plans, selectable, selected, onToggle, onToggleAll, expanded, onExpand, renderDetail, empty, dates, onPassengers }) => {
   const narrow = useNarrow();
   if (!plans.length) return <p className="px-4 sm:px-5 py-8 text-sm text-stone-600">{empty}</p>;
   const ids = plans.filter(p => p.approvable).map(p => p.tour.id);
@@ -769,6 +794,7 @@ const TourTable: React.FC<{
                     <span className="block mt-0.5 text-[13px] text-stone-600 tabular-nums">{fmtDay(tripStart(t))} → {fmtDay(tripEnd(t))} · {t.paxTotal} pax ({t.paxFaiz} Faiz / {t.paxHotel} hotel) · {KIND_LABEL[p.kind]}</span>
                     <span className="block mt-1 text-[13px]"><Stays segments={p.segments} /></span>
                   </button>
+                  {onPassengers && <PassengersButton tour={t} onOpen={onPassengers} />}
                 </div>
                 {open && renderDetail(p)}
               </li>
@@ -805,6 +831,7 @@ const TourTable: React.FC<{
                   <td className="pl-2"><Caret open={open} label={t.ref} /></td>
                   <td className="pl-1 pr-3 py-3 whitespace-nowrap">
                     <span className="font-semibold text-stone-950 tabular-nums">{tourLabel(t.ref)}</span>
+                    {onPassengers && <PassengersButton tour={t} onOpen={onPassengers} />}
                     <TourMarks plan={p} />
                   </td>
                   {dates ? (
@@ -837,13 +864,14 @@ const ReapprovalTable: React.FC<{
   renderDetail: (p: TourPlan) => React.ReactNode;
   selected: Set<number>;
   onToggle: (id: number) => void;
-}> = ({ plans, expanded, onExpand, renderDetail, selected, onToggle }) => {
+  empty: string;
+}> = ({ plans, expanded, onExpand, renderDetail, selected, onToggle, empty }) => {
   const box = (p: TourPlan, extra = '') => (
     <input type="checkbox" className={`${check} ${extra} disabled:cursor-not-allowed disabled:opacity-40`} aria-label={`Select ${p.tour.ref}`} disabled={!p.approvable}
       title={p.approvable ? '' : p.blockers[0] ?? 'Already sent to NKERP'} checked={p.approvable && selected.has(p.tour.id)} onChange={() => onToggle(p.tour.id)} />
   );
   const narrow = useNarrow();
-  if (!plans.length) return <p className="px-4 sm:px-5 py-8 text-sm text-stone-600">No Tour ID has come for re-approval. Tours submitted again after an approval appear here with what changed.</p>;
+  if (!plans.length) return <p className="px-4 sm:px-5 py-8 text-sm text-stone-600">{empty}</p>;
   const changed = (p: TourPlan) => [...new Set(p.changes.map(x => x.category))];
   if (narrow) {
     return (
@@ -864,8 +892,10 @@ const ReapprovalTable: React.FC<{
                   </span>
                 </span>
                 <span className="block mt-0.5 text-sm text-stone-700">{p.tour.office}</span>
+                <span className="block mt-0.5 text-[13px] text-stone-600 tabular-nums">{fmtDay(tripStart(p.tour))} → {fmtDay(tripEnd(p.tour))}</span>
                 <span className="block mt-1 text-[13px] text-stone-600"><span className="text-stone-500">Was: </span>{fmtSegments(p.original?.segments ?? [])}{p.original?.paxFaiz !== undefined ? ` · ${p.original.paxFaiz} Faiz` : ''}</span>
                 <span className="block mt-0.5 text-[13px] text-stone-800"><span className="text-stone-500">Changed: </span>{changed(p).join(' · ') || 'No change found'}</span>
+                <ReapprovalReason tour={p.tour} className="mt-0.5 text-[13px] text-stone-800" />
                 <span className="block mt-0.5 text-[13px] text-stone-600">{REC_STYLE[p.recommendation].label}</span>
               </button>
               </div>
@@ -882,7 +912,7 @@ const ReapprovalTable: React.FC<{
         <thead className={thead}><tr>
           <th className="pl-4 sm:pl-5 pr-1 py-2.5 w-8"><span className="sr-only">Select</span></th>
           <th className="w-10" />
-          <th className={`${th} !pl-1`}>Tour ID</th><th className={th}>Office</th>
+          <th className={`${th} !pl-1`}>Tour ID</th><th className={th}>Office · trip</th>
           <th className={th}>Original approval</th><th className={th}>Latest requested changes</th>
           <th className={th}>Re-approval status</th>
         </tr></thead>
@@ -896,9 +926,9 @@ const ReapprovalTable: React.FC<{
                   <td className="pl-4 sm:pl-5 pr-1 py-3" onClick={e => e.stopPropagation()}>{box(p, 'block')}</td>
                   <td className="pl-2 py-1.5"><Caret open={open} label={p.tour.ref} /></td>
                   <td className="pl-1 pr-3 py-3 font-semibold text-stone-950 tabular-nums whitespace-nowrap">{tourLabel(p.tour.ref)}<TourMarks plan={p} /></td>
-                  <td className="px-3 py-3 text-stone-800">{p.tour.office}</td>
+                  <td className="px-3 py-3 text-stone-800">{p.tour.office}<span className="block text-[13px] text-stone-600 tabular-nums whitespace-nowrap">{fmtDay(tripStart(p.tour))} → {fmtDay(tripEnd(p.tour))}</span></td>
                   <td className="px-3 py-3 text-[13px] text-stone-700"><Stays segments={p.original?.segments ?? []} />{p.original?.paxFaiz !== undefined ? <span className="block text-stone-600 tabular-nums">{p.original.paxFaiz} Faiz</span> : null}</td>
-                  <td className="px-3 py-3 text-[13px] text-stone-800">{changed(p).join(' · ') || <span className="text-stone-500">No change found</span>}</td>
+                  <td className="px-3 py-3 text-[13px] text-stone-800">{changed(p).join(' · ') || <span className="text-stone-500">No change found</span>}<ReapprovalReason tour={p.tour} className="mt-0.5 max-w-[26rem]" /></td>
                   <td className="px-3 py-3 whitespace-nowrap">
                     <span className={chip(REAPPROVAL_TONE[st])}>{st}</span>
                     <span className="ml-2 text-[13px] text-stone-600">{REC_STYLE[p.recommendation].label}</span>
@@ -1013,7 +1043,9 @@ export const ApprovalsView: React.FC = () => {
   const [expanded, setExpanded] = useState<number | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Segment[]>>({});
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<ListFilters>(NO_FILTERS);
+  const [passengersOf, setPassengersOf] = useState<ApprovalTour | null>(null);
+  const [sendBack, setSendBack] = useState<ApprovalTour | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [batch, setBatch] = useState<{ total: number; done: number; results: { ref: string; state: string; message?: string }[] } | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<ApprovalSettings | null>(null);
@@ -1024,7 +1056,6 @@ export const ApprovalsView: React.FC = () => {
   // Tour IDs edited in the Awaiting list stay there while you work on them, even once they become ready.
   const [stay, setStay] = useState<Set<number>>(new Set());
   const [picks, setPicks] = useState<Record<string, ApplicantPick>>({});
-  const [approvedQuery, setApprovedQuery] = useState('');
   const [approvedBusy, setApprovedBusy] = useState<'search' | number | null>(null);
   // The approver's name for the change history: kept in this browser only.
   const [adminName, setAdminName] = useState(() => { try { return localStorage.getItem('approvals-admin-name') ?? ''; } catch { return ''; } });
@@ -1079,8 +1110,6 @@ export const ApprovalsView: React.FC = () => {
     return planApprovals(snap, records, settingsDraft ?? state.settings).plans.filter(p => p.tour.approvedEdit);
   }, [state, opened, draftRecords, settingsDraft]);
 
-  const q = search.trim().toLowerCase();
-  const filter = (list: TourPlan[]) => q ? list.filter(p => `${p.tour.ref} ${p.tour.office}`.toLowerCase().includes(q)) : list;
   const lists = useMemo(() => {
     const plans = plan?.plans ?? [];
     return {
@@ -1088,6 +1117,7 @@ export const ApprovalsView: React.FC = () => {
       reapproval: plans.filter(p => p.tour.reapproval),
       awaiting: plans.filter(p => p.category === 'awaiting' || (stay.has(p.tour.id) && p.category === 'ready')),
       pending: plans.filter(p => p.category === 'pending-submission').sort((a, b) => a.submission.daysToArrival - b.submission.daysToArrival),
+      remaining: plans.filter(p => !inProposal(p)),
       all: plans,
     };
   }, [plan, stay]);
@@ -1272,6 +1302,13 @@ export const ApprovalsView: React.FC = () => {
     finally { setApprovedBusy(null); }
   };
 
+  const sendForReapproval = async (t: ApprovalTour, remark: string) => {
+    const r = await sendTourForReapproval(t.id, remark, by);
+    setState(r);
+    if (r.record.reopen?.state !== 'sent') throw new Error(r.record.reopen?.state === 'refused' ? `NKERP refused it: ${r.record.reopen.message}` : 'NKERP did not answer, so it is not known whether it was sent. Check the Tour ID in NKERP; it is not sent twice.');
+    setNotice(`${t.ref} was sent for re-approval. It is now under Re-approvals.`);
+  };
+
   if (!state || !plan) {
     return (
       <div className="py-16 text-center text-sm text-stone-600">
@@ -1301,13 +1338,18 @@ export const ApprovalsView: React.FC = () => {
     { label: 'Itinerary not saved', value: c.itineraryMissing, tone: c.itineraryMissing ? 'text-rose-700' : 'text-stone-950', go: 'awaiting', hint: 'Fly mark not red: blocked' },
   ];
   const sectionLabel = (id: Section) => SECTIONS.find(x => x.id === id)?.label ?? '';
-  const searchBox = (
-    <label className="relative block w-full md:w-60">
-      <span className="sr-only">Search by Tour ID or office</span>
-      <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-      <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Tour ID or office" className={`${field} pl-9`} />
-    </label>
-  );
+  // The open list, its filters and its rows. A status the open list does not have is not applied (the box shows "Any status").
+  const approvedTours = state.approved?.tours ?? [];
+  const planList: TourPlan[] | null = section in lists ? lists[section as keyof typeof lists] : null;
+  const rows = planList?.map(planRow) ?? (section === 'approved' ? approvedTours.map(approvedRow) : []);
+  const present = new Set(rows.flatMap(r => [r.status, r.next]));
+  const statuses = [{ label: 'Approval status', options: APPROVAL_STATUSES.filter(x => present.has(x)) as string[] },
+    { label: 'Next step', options: Object.values(REC_STYLE).map(x => x.label).filter(x => present.has(x) && !(APPROVAL_STATUSES as readonly string[]).includes(x)) }].filter(g => g.options.length > 1);
+  const active = statuses.some(g => g.options.includes(filters.status)) ? filters : { ...filters, status: '' };
+  const shown = planList ? listTours(planList, active, planRow, plan.today) : [];
+  const shownApproved = section === 'approved' ? listTours(approvedTours, active, approvedRow, plan.today) : [];
+  const offices = [...new Set([...plan.plans.map(p => p.tour.office), ...approvedTours.map(t => t.office)])].filter(Boolean).sort((a, b) => a.localeCompare(b));
+  const none = (text: string) => (isFiltered(active) ? 'No Tour ID matches these filters.' : text);
   const numField = `${fieldSm} max-md:h-10 w-[4.5rem] tabular-nums`;
   const unit = 'text-[13px] text-stone-600';
 
@@ -1418,7 +1460,7 @@ export const ApprovalsView: React.FC = () => {
       <div className="border-b border-stone-300 overflow-x-auto overflow-y-hidden" role="tablist" aria-label="Approval lists">
         <div className="flex min-w-max gap-1 xl:max-[1439px]:gap-0">
           {SECTIONS.map(x => {
-            const n = x.id === 'proposal' ? lists.proposal.length : x.id === 'reapproval' ? lists.reapproval.length : x.id === 'awaiting' ? lists.awaiting.length : x.id === 'pending' ? lists.pending.length : x.id === 'all' ? lists.all.length : x.id === 'approved' && opened.length ? opened.length : null;
+            const n = x.id === 'proposal' ? lists.proposal.length : x.id === 'reapproval' ? lists.reapproval.length : x.id === 'awaiting' ? lists.awaiting.length : x.id === 'pending' ? lists.pending.length : x.id === 'all' ? lists.all.length : x.id === 'approved' ? approvedTours.length || null : null;
             const on = section === x.id;
             return (
               <button key={x.id} type="button" role="tab" aria-selected={on} onClick={() => setSection(x.id)}
@@ -1458,63 +1500,57 @@ export const ApprovalsView: React.FC = () => {
         </div>
       )}
 
+      {(planList || section === 'approved') && <FilterBar filters={active} onChange={setFilters} offices={offices} statuses={statuses} shown={planList ? shown.length : shownApproved.length} total={rows.length} />}
+
       {section === 'proposal' && (
         <Card title={`Proposal · ${lists.proposal.length} Tour IDs ready (${lists.proposal.reduce((n, p) => n + p.tour.paxFaiz, 0)} Faiz pax)`}
-          right={<>{searchBox}{approveSelected}</>}>
+          right={approveSelected}>
           <CardNote>Submitted (no dustbin), fly mark red, city stays resolved, and within the limits after keeping the buffer. Order: re-approvals, then Faiz Husaini offices, then the rest, by arrival. Open a Tour ID to check its chat and dates before approving. Awaiting, re-approval and pending-submission Tour IDs can be selected from their own lists too; the selection is shared.</CardNote>
-          <TourTable plans={filter(lists.proposal)} selectable selected={selected} expanded={expanded} onExpand={setExpanded} renderDetail={detail}
+          <TourTable plans={shown} selectable selected={selected} expanded={expanded} onExpand={setExpanded} renderDetail={detail}
             onToggle={toggle} onToggleAll={toggleAll} dates={dateColumns}
-            empty={q ? 'No Tour ID or office matches the search.' : 'Nothing is ready to approve right now. Tour IDs appear here once they are submitted and fit the limits.'} />
+            empty={none('Nothing is ready to approve right now. Tour IDs appear here once they are submitted and fit the limits.')} />
         </Card>
       )}
 
       {section === 'reapproval' && (
-        <Card title={`Re-approval review list · ${lists.reapproval.length}`} right={<>{searchBox}{approveSelected}</>}>
+        <Card title={`Re-approval review list · ${lists.reapproval.length}`} right={approveSelected}>
           <CardNote>Every Tour ID that comes for re-approval is flagged here for your review, with what changed since the previous approval (venue, subvenue, departure dates, hotel and Faiz accommodation). Marking it reviewed is optional: you can approve it once you have checked the changes. Only an unsaved itinerary (fly mark not red) blocks approval.</CardNote>
-          <ReapprovalTable plans={filter(lists.reapproval)} expanded={expanded} onExpand={setExpanded} renderDetail={detail} selected={selected} onToggle={toggle} />
+          <ReapprovalTable plans={shown} expanded={expanded} onExpand={setExpanded} renderDetail={detail} selected={selected} onToggle={toggle}
+            empty={none('No Tour ID has come for re-approval. Tours submitted again after an approval appear here with what changed.')} />
         </Card>
       )}
 
       {section === 'awaiting' && (
-        <Card title={`Submitted, awaiting approval · ${lists.awaiting.length}`} right={<>{searchBox}{approveSelected}</>}>
+        <Card title={`Submitted, awaiting approval · ${lists.awaiting.length}`} right={approveSelected}>
           <CardNote>Complete submissions held back: over capacity, dates the AI read from the chat that need your confirmation, missing chat dates, itinerary not saved, or something to resolve. The reason shows on each row. Edit the Karbala and Najaf dates in the row (the plan and capacity recalculate at once), tick the Tour IDs and approve them together. Awaiting status does not stop approval. Only Tour IDs whose itinerary is not saved (fly mark not red), or that NKERP cannot take from the planner, cannot be selected; a hotel tour becomes selectable once its dates are entered.</CardNote>
-          <TourTable plans={filter(lists.awaiting)} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} empty={q ? 'No Tour ID or office matches the search.' : 'Nothing is waiting.'} />
+          <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} empty={none('Nothing is waiting.')} />
         </Card>
       )}
 
       {section === 'pending' && (
         <Card title={`Pending submission (dustbin sign) · ${lists.pending.length}`}
-          right={<>{searchBox}<button type="button" className={`${btn.secondary} max-md:w-full`} onClick={() => setFollowUps(true)}><MessageSquare className="w-4 h-4" />WhatsApp follow-ups ({plan.plans.filter(needsFollowUp).length})</button>{approveSelected}</>}>
+          right={<><button type="button" className={`${btn.secondary} max-md:w-full`} onClick={() => setFollowUps(true)}><MessageSquare className="w-4 h-4" />WhatsApp follow-ups ({plan.plans.filter(needsFollowUp).length})</button>{approveSelected}</>}>
           <CardNote><span className="font-semibold text-stone-800 tabular-nums">Cut-off: {s.cutoffDays} days before arrival.</span> Outside the cut-off: wait for the Tour Operator. Inside it: the Tour ID is flagged for urgent follow-up; contact the Tour Operator from its NKERP chat box (or WhatsApp) until the dustbin sign disappears. The dustbin sign is a warning, not a restriction: you can still select and approve a Tour ID if required. Once it disappears the Tour ID moves to the normal approval lists. Their Faiz pax are kept free as buffer.</CardNote>
-          <TourTable plans={filter(lists.pending)} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} empty={q ? 'No Tour ID or office matches the search.' : 'Every Tour ID in the window has completed its submission.'} />
+          <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} empty={none('Every Tour ID in the window has completed its submission.')} />
         </Card>
       )}
 
       {section === 'all' && (
-        <Card title={`All Tour IDs · ${lists.all.length}`} right={<>{searchBox}{approveSelected}</>}>
-          <CardNote>New approvals, re-approvals, awaiting and pending-submission Tour IDs together. Select the ones you want to approve; nothing is selected for you.</CardNote>
-          <TourTable plans={filter(lists.all)} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} empty={q ? 'No Tour ID or office matches the search.' : 'No Tour IDs in the queues.'} />
+        <Card title={`All Tour IDs · ${lists.all.length}`} right={approveSelected}>
+          <CardNote>New approvals, re-approvals, awaiting and pending-submission Tour IDs together. Select the ones you want to approve; nothing is selected for you. The chain icon <Link2 className="inline w-3.5 h-3.5 -mt-0.5 text-brand-700" aria-hidden="true" /> opens a Tour ID's passenger list.</CardNote>
+          <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} onPassengers={setPassengersOf} empty={none('No Tour IDs in the queues.')} />
         </Card>
       )}
 
       {section === 'approved' && (() => {
-        const list = state.approved?.tours ?? [];
-        const aq = approvedQuery.trim().toLowerCase();
-        const found = aq ? list.filter(t => `${t.ref} ${t.office} ${t.toName}`.toLowerCase().includes(aq)) : list;
         const openIds = new Set(opened.map(o => o.tour.id));
         return (
           <div className="space-y-6">
-            <Card title="Approved Tour IDs: change and re-approve" right={<>
-              <label className="relative block w-full md:w-64">
-                <span className="sr-only">Search approved Tour IDs by Tour ID or office</span>
-                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input value={approvedQuery} onChange={e => setApprovedQuery(e.target.value)} placeholder="Tour ID or office" className={`${field} pl-9`} />
-              </label>
+            <Card title="Approved Tour IDs: change and re-approve" right={
               <button type="button" className={`${btn.secondary} max-md:w-full`} disabled={approvedBusy !== null} onClick={() => void searchApproved(true)}>
-                {approvedBusy === 'search' ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}{state.approved?.at ? 'Read again from NKERP' : 'Read approved Tour IDs from NKERP'}</button>
-            </>}>
-              <CardNote>Open an approved Tour ID to change its Najaf and Karbala dates or move pax between Faiz and hotel accommodation, see the capacity impact, and re-approve it in NKERP from here. The app sends NKERP's approved-tour Update, which returns the Tour ID to the approval queue, then approves it with your changes. The original and the revised details, who changed them and when are kept in its history. {state.approved?.at ? <>Read from NKERP {ago(state.approved.at)}{state.approved.window ? ` · arrivals ${fmtDay(state.approved.window.from)}–${fmtDay(state.approved.window.to, true)}` : ''}.</> : 'Nothing read yet.'}</CardNote>
-              {list.length ? (
+                {approvedBusy === 'search' ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}{state.approved?.at ? 'Read again from NKERP' : 'Read approved Tour IDs from NKERP'}</button>}>
+              <CardNote><span className="font-semibold text-stone-800">Send for re-approval</span> asks for a reason and moves the Tour ID to Re-approvals with its approval history. Or open an approved Tour ID to change its Najaf and Karbala dates or move pax between Faiz and hotel accommodation, see the capacity impact, and re-approve it in NKERP from here. The app sends NKERP's approved-tour Update, which returns the Tour ID to the approval queue, then approves it with your changes. The original and the revised details, who changed them and when are kept in its history. {state.approved?.at ? <>Read from NKERP {ago(state.approved.at)}{state.approved.window ? ` · arrivals ${fmtDay(state.approved.window.from)}–${fmtDay(state.approved.window.to, true)}` : ''}.</> : 'Nothing read yet.'}</CardNote>
+              {approvedTours.length ? (
                 <div className="overflow-x-auto max-h-[420px]">
                   <table className="min-w-full text-sm">
                     <thead className={`${thead} sticky top-0`}><tr>
@@ -1522,14 +1558,16 @@ export const ApprovalsView: React.FC = () => {
                       <th className={thR}>Pax <span className="font-normal text-stone-500">(Faiz / hotel)</span></th><th className={th}>Approved stays</th><th className="px-3 py-2.5" />
                     </tr></thead>
                     <tbody>
-                      {found.slice(0, 200).map(t => (
+                      {shownApproved.slice(0, 200).map(t => (
                         <tr key={t.id} className="border-t border-stone-200 hover:bg-stone-50">
                           <td className="pl-4 sm:pl-5 pr-3 py-2.5 font-semibold text-stone-950 tabular-nums whitespace-nowrap">{tourLabel(t.ref)}{state.records[String(t.id)]?.revisions?.length ? <span title="Changed from the planner before"><History className="inline w-3.5 h-3.5 ml-1.5 -mt-0.5 text-stone-500" /></span> : null}</td>
                           <td className="px-3 py-2.5 text-stone-800 max-w-[220px] truncate" title={t.office}>{t.office || '—'}</td>
                           <td className="px-3 py-2.5 whitespace-nowrap tabular-nums text-stone-700">{fmtDay(tripStart(t))} → {fmtDay(tripEnd(t))}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-stone-900">{t.paxTotal} <span className="text-stone-500 text-[13px]">({t.paxFaiz} / {t.paxHotel})</span></td>
                           <td className="px-3 py-2.5 text-[13px]"><Stays segments={t.previousPlans} /></td>
-                          <td className="px-3 py-2 text-right">
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <button type="button" className={`${btnSm.secondary} max-md:h-10 mr-1.5`} disabled={busy || approvedBusy !== null} onClick={() => setSendBack(t)}>
+                              <Repeat2 className="w-4 h-4" />Send for re-approval</button>
                             <button type="button" className={`${btnSm.secondary} max-md:h-10`} disabled={approvedBusy !== null} onClick={() => void openApproved(t.id)}>
                               {approvedBusy === t.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <FolderOpen className="w-4 h-4" />}{openIds.has(t.id) ? 'Open again' : 'Open'}</button>
                           </td>
@@ -1537,8 +1575,8 @@ export const ApprovalsView: React.FC = () => {
                       ))}
                     </tbody>
                   </table>
-                  {!found.length && <p className="px-4 sm:px-5 py-6 text-sm text-stone-600">No approved Tour ID or office matches the search.</p>}
-                  {found.length > 200 && <p className="px-4 sm:px-5 py-3 text-[13px] text-stone-600">Showing 200 of {found.length}; narrow the search.</p>}
+                  {!shownApproved.length && <p className="px-4 sm:px-5 py-6 text-sm text-stone-600">No approved Tour ID matches these filters.</p>}
+                  {shownApproved.length > 200 && <p className="px-4 sm:px-5 py-3 text-[13px] text-stone-600">Showing 200 of {shownApproved.length}; narrow the filters.</p>}
                 </div>
               ) : <p className="px-4 sm:px-5 py-8 text-sm text-stone-600">{state.approved?.at ? 'NKERP lists no approved Tour IDs in this window.' : 'Read the approved Tour IDs from NKERP to search them.'}</p>}
             </Card>
@@ -1588,7 +1626,7 @@ export const ApprovalsView: React.FC = () => {
       })()}
 
       {section === 'remaining' && (
-        <Card title="Remaining tours and suggested resolution" right={<><span className="text-[13px] text-stone-600">From the NKERP read {ago(state.snapshot.collectedAt)}</span>{searchBox}</>}>
+        <Card title="Remaining tours and suggested resolution" right={<span className="text-[13px] text-stone-600">From the NKERP read {ago(state.snapshot.collectedAt)}</span>}>
           <div className="overflow-x-auto">
             <table className="min-w-full text-[13px]">
               <thead className={thead}><tr>
@@ -1597,7 +1635,7 @@ export const ApprovalsView: React.FC = () => {
                 <th className={th}>Issue</th><th className={th}>Suggested resolution</th>
               </tr></thead>
               <tbody>
-                {filter(plan.plans.filter(p => !inProposal(p))).map(p => {
+                {shown.map(p => {
                   const sug = suggestion(p, plan);
                   return (
                     <tr key={p.tour.id} className="border-t border-stone-200 align-top hover:bg-stone-50">
@@ -1626,6 +1664,8 @@ export const ApprovalsView: React.FC = () => {
       </ul>
 
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      {passengersOf && <PassengersDialog tour={passengersOf} onClose={() => setPassengersOf(null)} />}
+      {sendBack && <SendBackDialog tour={sendBack} by={by} onSend={remark => sendForReapproval(sendBack, remark)} onClose={() => setSendBack(null)} />}
       {followUps && <FollowUpsDialog plans={plan.plans} onClose={() => setFollowUps(false)} />}
     </div>
   );
