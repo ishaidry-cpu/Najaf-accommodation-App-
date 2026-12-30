@@ -1,4 +1,4 @@
-import type { Applicant, ApprovalRecord, ApprovalSettings, ApprovalSnapshot, ApprovalTour, ApprovedTour, PassengerList, Segment } from './approvalPlanner';
+import type { Applicant, ApprovalRecord, ApprovalSettings, ApprovalSnapshot, ApprovalTour, ApprovedTour, Segment } from './approvalPlanner';
 
 export interface ApprovalState {
   snapshot: ApprovalSnapshot;
@@ -9,9 +9,9 @@ export interface ApprovalState {
   approved?: { at: string | null; window: { from: string; to: string } | null; tours: ApprovalTour[]; open: Record<string, ApprovedTour> };
 }
 
-async function call<T>(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+async function call<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch('/api/approvals' + path, body === undefined ? undefined : {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => null) as (T & { error?: string }) | null;
   if (!response.ok) throw new Error(data?.error || `The approval request failed (${response.status}).`);
@@ -26,8 +26,8 @@ export const saveApprovalAccommodation = (id: number, paxFaiz: number | null, pa
   call<ApprovalState>('/accommodation', { id, paxFaiz, paxHotel, by });
 export const loadApplicants = (id: number, paxFaiz: number) =>
   call<{ applicants: Applicant[]; mustMatch: boolean; hasApplicants: boolean }>('/applicants', { id, paxFaiz });
-/** The Tour ID's applicants from NKERP; their passport details need the app's access key. */
-export const loadPassengers = (id: number, key: string) => call<PassengerList>('/passengers', { id }, key ? { 'x-sync-key': key } : {});
+/** The Tour ID's applicants from NKERP, with their passport details. */
+export const loadPassengers = (id: number) => call<{ passengers: Applicant[] }>('/passengers', { id });
 export const saveApprovalRemarks = (id: number, remarks: string, by?: string) => call<ApprovalState>('/remarks', { id, remarks, by });
 export const saveApprovalReview = (id: number, reviewed: boolean) => call<ApprovalState>('/review', { id, reviewed });
 export const saveApprovalSettings = (settings: ApprovalSettings) => call<ApprovalState>('/settings', settings);

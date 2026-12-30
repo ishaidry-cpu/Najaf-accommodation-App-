@@ -295,18 +295,17 @@ const applicantOf = (a: NkRecord): Applicant => ({
   dob: dateOnly(a.DateOfBirth), gender: str(a.GenderName), dummy: Boolean(a.IsDummy), lead: Boolean(a.IsLead), nationality: str(a.Nationality),
   birthPlace: str(a.BirthPlace), safaiChitthi: dateOnly(a.SafaiChitthiDate), accommodation: int(a.AccomodationOptionId) !== 3,
 });
-/** Kept out of applicantOf: passport details are only for a device with the access key. */
 const passportOf = (a: NkRecord): Passport => ({
   number: str(a.PassportNumber), name: [a.PassportFirstName, a.PassportMiddleName, a.PassportLastName].map(str).filter(Boolean).join(' '),
   issuedAt: str(a.PlaceOfIssue), issued: dateOnly(a.PassportIssuesDate), expires: dateOnly(a.PassportExpiryDate),
 });
 
 /** A Tour ID's applicants (queues, or NKERP's Approved list), as NKERP's View Applicant shows them. Read only. */
-export async function tourPassengers(client: ApprovalApi, id: number, withPassports = false): Promise<Applicant[]> {
+export async function tourPassengers(client: ApprovalApi, id: number): Promise<{ passengers: Applicant[] }> {
   const tour = knownTour(int(id)) ?? approvedList().tours.find(t => t.id === int(id));
   if (!tour) throw new ApprovalError('This Tour ID is not in the planner. Refresh and try again.', 404);
-  return applicantRows(await client.read(`api/tours/getApplicants/${tour.id}`)).filter(a => a.IsActive !== false)
-    .map(a => ({ ...applicantOf(a), ...(withPassports ? { passport: passportOf(a) } : {}) }));
+  const rows = applicantRows(await client.read(`api/tours/getApplicants/${tour.id}`)).filter(a => a.IsActive !== false);
+  return { passengers: rows.map(a => ({ ...applicantOf(a), passport: passportOf(a) })) };
 }
 
 /** NKERP's applicants for a tour, as its approval form reads them before a Faiz pax change. */

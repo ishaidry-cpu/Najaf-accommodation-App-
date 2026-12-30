@@ -5,8 +5,6 @@ import { withStore, type StorageDriver } from '../../accommodation-store.js';
 import { approveTour, collectApprovals, mergeRecords, records, type ApprovalApi, APPROVE, approvalReads, SAVE_CHAT, sendChat, snapshot,
   saveAccommodation, UPDATE_APPLICANTS, UPDATE_TOUR, searchApproved, openApproved, reapproveApproved, saveEdit, saveRemarks,
   approvedList, approvedOpen, sendForReapproval, tourPassengers } from '../../nkerp-approvals.js';
-import { accommodationApi } from '../../accommodation-api.js';
-import type { PassengerList } from '../../../src/services/approvalPlanner.js';
 import { Rejected } from '../nkerpClient.js';
 import type { NkRecord } from '../types.js';
 
@@ -415,39 +413,22 @@ test('reads a Tour ID\'s passenger list, and keeps every approval event of a lon
     { Id: 1, User: { ITSId: '40001', FirstName: 'Zair', LastName: 'One' }, DateOfBirth: '1980-05-01T00:00:00', Age: 46, GenderName: 'Male', IsLead: true, AccomodationOptionId: 2, Nationality: 'India' },
     { Id: 2, User: { ITSId: '40002', FirstName: 'Zair', LastName: 'Two' }, IsInfant: true, AccomodationOptionId: 3 },
     { Id: 3, User: { ITSId: '40003', FirstName: 'Left' }, IsCancellation: true }];
-  const passengers = await tourPassengers(nk, 101);
+  const { passengers } = await tourPassengers(nk, 101);
   assert.deepEqual(passengers.map(a => [a.its, a.name, a.dob, a.gender, a.lead, a.infant, a.faiz, a.nationality]),
     [['40001', 'Zair One', '1980-05-01', 'Male', true, false, true, 'India'], ['40002', 'Zair Two', '', '', false, true, false, '']]);
   await assert.rejects(tourPassengers(nk, 999), /not in the planner/);
   nk.approvedRows = [row({ Id: 202, CurrentStatusId: 2 })];
   await searchApproved(nk, { refresh: true }, now);
-  assert.equal((await tourPassengers(nk, 202)).length, 2, 'a Tour ID on the Approved list, not opened');
+  assert.equal((await tourPassengers(nk, 202)).passengers.length, 2, 'a Tour ID on the Approved list, not opened');
 }));
 
-test('View Applicants shows NKERP\'s details, and passports only to a device with the access key', t => withStore(memory(), async () => {
+test('View Applicants shows the details of NKERP\'s own list, passport included, without inactive applicants', () => withStore(memory(), async () => {
   const nk = new FullFake();
   await collectApprovals(nk, now);
   const zair = { Id: 1, User: { ITSId: '40001', FirstName: 'Zair' }, IsActive: true, BirthPlace: 'Surat', SafaiChitthiDate: '0001-01-01T00:00:00', AccomodationOptionId: 1,
     PassportNumber: 'P1', PassportFirstName: 'ZAIR', PassportLastName: 'ONE', PlaceOfIssue: 'Mumbai', PassportIssuesDate: '2020-01-02T00:00:00', PassportExpiryDate: '2030-01-01T00:00:00' };
-  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ ReturnStatus: true, IsAuthenicated: true, Role: '74', UserId: 1, Applicants: [zair, { ...zair, Id: 2, IsActive: false }] }), { headers: { 'Content-Type': 'application/json' } }));
-  const env = { NKERP_LOGIN_ID: 'x', NKERP_PASSWORD: 'x', NKERP_SYNC_ACCESS_KEY: '' };
-  const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
-  const ask = async (accessKey: string, given?: string) => {
-    Object.assign(process.env, env, { NKERP_SYNC_ACCESS_KEY: accessKey });
-    const res = await accommodationApi().fetch(new Request('http://app/api/approvals/passengers', { method: 'POST', body: '{"id":101}', headers: given ? { 'x-sync-key': given } : {} }));
-    return await res.json() as PassengerList;
-  };
-  try {
-    for (const [key, given, expected] of [['', 'secret', 'no-key'], ['secret', undefined, 'locked'], ['secret', 'wrong', 'locked']] as const) {
-      const r = await ask(key, given);
-      assert.equal(r.passports, expected);
-      assert.deepEqual(r.passengers.map(a => [a.its, a.birthPlace, a.safaiChitthi, a.accommodation]), [['40001', 'Surat', '', true]], 'inactive applicants are left out');
-      assert.doesNotMatch(JSON.stringify(r), /P1|Mumbai|2030/);
-    }
-    const r = await ask('secret', 'secret');
-    assert.equal(r.passports, 'shown');
-    assert.deepEqual(r.passengers[0].passport, { number: 'P1', name: 'ZAIR ONE', issuedAt: 'Mumbai', issued: '2020-01-02', expires: '2030-01-01' });
-  } finally {
-    for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-  }
+  nk.applicants = [zair, { ...zair, Id: 2, IsActive: false }];
+  const { passengers } = await tourPassengers(nk, 101);
+  assert.deepEqual(passengers.map(a => [a.id, a.birthPlace, a.safaiChitthi, a.accommodation]), [[1, 'Surat', '', true]]);
+  assert.deepEqual(passengers[0].passport, { number: 'P1', name: 'ZAIR ONE', issuedAt: 'Mumbai', issued: '2020-01-02', expires: '2030-01-01' });
 }));

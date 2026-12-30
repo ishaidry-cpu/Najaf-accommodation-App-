@@ -1456,8 +1456,6 @@ export interface Applicant { id: number; its: string; name: string; age: number 
   /** NKERP's Accommodation column: everyone except "Not Required". */
   accommodation: boolean; passport?: Passport }
 export interface Passport { number: string; name: string; issuedAt: string; issued: string; expires: string }
-/** `no-key`: the app has no access key, so passports are never sent. `locked`: this device did not give the right key. */
-export interface PassengerList { passengers: Applicant[]; passports: 'shown' | 'locked' | 'no-key' }
 
 /**
  * Whether NKERP's approval form asks for each applicant's "Accommodation Required" before approving a new Faiz

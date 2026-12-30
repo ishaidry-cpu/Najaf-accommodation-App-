@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Repeat2, Search, Users, X } from 'lucide-react';
 import { btn, btnSm, chip, field, fieldLabel, modalCard, modalClose, modalFooter, modalHeader, modalScrim, modalTitle } from './ui';
-import { type Applicant, type ApprovalTour, fmtDay, type PassengerList, tripEnd, tripStart } from '../services/approvalPlanner';
+import { type Applicant, type ApprovalTour, fmtDay, tripEnd, tripStart } from '../services/approvalPlanner';
 import { isFiltered, type ListFilters, NO_FILTERS, type SortKey, SORTS, withFrom } from '../services/approvalList';
 import { loadPassengers } from '../services/approvalsApi';
-import { loadKey, storeKey } from '../services/nkerpSync';
 
 const control = `${field} !px-2.5 text-[13px] md:!h-9`;
 
@@ -82,8 +81,6 @@ const COLUMNS: [string, (a: Applicant) => React.ReactNode][] = [
   ['Lead', a => a.lead ? 'Yes' : 'No'],
   ['Accommodation', a => a.accommodation ? 'Yes' : 'No'],
   ['Safai Chitthi date', a => a.safaiChitthi ? fmtDay(a.safaiChitthi, true) : 'N/A'],
-];
-const PASSPORT_COLUMNS: typeof COLUMNS = [
   ['Passport No.', a => a.passport?.number || '—'],
   ['Name in passport', a => <span className="block min-w-[12rem] whitespace-normal">{a.passport?.name || '—'}</span>],
   ['Place of issue', a => a.passport?.issuedAt || '—'],
@@ -93,29 +90,15 @@ const PASSPORT_COLUMNS: typeof COLUMNS = [
 
 /** Everyone on a Tour ID, with the details of NKERP's own View Applicant list, over the list it was opened from. */
 export const PassengersDialog: React.FC<{ tour: ApprovalTour; onClose: () => void }> = ({ tour: t, onClose }) => {
-  const [data, setData] = useState<PassengerList | null>(null);
+  const [list, setList] = useState<Applicant[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [key, setKey] = useState('');
-  const [keyNote, setKeyNote] = useState<string | null>(null);
   useEscape(onClose);
   useEffect(() => {
     let open = true;
-    loadPassengers(t.id, loadKey()).then(r => { if (open) setData(r); }, e => { if (open) setError(e instanceof Error ? e.message : 'The applicants could not be read.'); });
+    loadPassengers(t.id).then(r => { if (open) setList(r.passengers); }, e => { if (open) setError(e instanceof Error ? e.message : 'The applicants could not be read.'); });
     return () => { open = false; };
   }, [t.id]);
-  const unlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setKeyNote('Checking…');
-    try {
-      const r = await loadPassengers(t.id, key.trim());
-      if (r.passports !== 'shown') return setKeyNote('That access key was not accepted.');
-      storeKey(key.trim());
-      setData(r);
-    } catch (err) { setKeyNote(err instanceof Error ? err.message : 'The applicants could not be read.'); }
-  };
-  const list = data?.passengers;
   const infants = list?.filter(a => a.infant).length ?? 0, dummies = list?.filter(a => a.dummy).length ?? 0;
-  const columns = data?.passports === 'shown' ? [...COLUMNS, ...PASSPORT_COLUMNS] : COLUMNS;
   return (
     <div className={`${modalScrim} !z-[80]`} role="dialog" aria-modal="true" aria-label={`Applicants of ${t.ref}`} onClick={onClose}>
       <div className={`${modalCard} max-w-7xl`} onClick={e => e.stopPropagation()}>
@@ -130,29 +113,18 @@ export const PassengersDialog: React.FC<{ tour: ApprovalTour; onClose: () => voi
           {error ? <p role="alert" className="px-5 sm:px-6 py-8 text-sm text-rose-700">{error}</p>
             : !list ? <p className="px-5 sm:px-6 py-8 text-sm text-stone-600"><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Reading the applicants from NKERP…</p>
             : !list.length ? <p className="px-5 sm:px-6 py-8 text-sm text-stone-600">The Tour Operator has not added any applicant to this Tour ID in NKERP yet.</p> : <>
-              <div className="sticky left-0 px-5 sm:px-6 py-3 space-y-2 text-[13px] text-stone-600">
-                <p className="tabular-nums">
-                  {list.length} applicant{list.length === 1 ? '' : 's'} added{infants ? ` · ${infants} infant${infants === 1 ? '' : 's'}` : ''}{dummies ? ` · ${dummies} dummy` : ''}
-                  {list.length < t.paxTotal && <span className="text-amber-800"> · {t.paxTotal - list.length} of the {t.paxTotal} pax not added in NKERP yet</span>}
-                </p>
-                {data.passports === 'no-key' && <p>Passport details are not shown: the app has no access key set, so anyone with its link could read them.</p>}
-                {data.passports === 'locked' && (
-                  <form onSubmit={unlock} className="flex flex-wrap items-center gap-2">
-                    <label htmlFor="passport-key">Passport details need the app's access key:</label>
-                    <input id="passport-key" type="password" autoComplete="current-password" value={key} onChange={e => setKey(e.target.value)} className={`${control} !w-44`} />
-                    <button type="submit" disabled={!key.trim() || keyNote === 'Checking…'} className={`${btnSm.secondary} max-md:h-10`}>Show passports</button>
-                    <span role="status">{keyNote}</span>
-                  </form>
-                )}
-              </div>
+              <p className="sticky left-0 px-5 sm:px-6 py-3 text-[13px] text-stone-600 tabular-nums">
+                {list.length} applicant{list.length === 1 ? '' : 's'} added{infants ? ` · ${infants} infant${infants === 1 ? '' : 's'}` : ''}{dummies ? ` · ${dummies} dummy` : ''}
+                {list.length < t.paxTotal && <span className="text-amber-800"> · {t.paxTotal - list.length} of the {t.paxTotal} pax not added in NKERP yet</span>}
+              </p>
               <table className="min-w-full text-[13px]">
                 <thead className="bg-stone-50 text-xs text-stone-600 sticky top-0"><tr>
-                  {['No.', ...columns.map(([label]) => label)].map((h, i) => <th key={h} className={`text-left font-semibold whitespace-nowrap px-3 py-2.5 ${i ? '' : 'sm:pl-6'}`}>{h}</th>)}
+                  {['No.', ...COLUMNS.map(([label]) => label)].map((h, i) => <th key={h} className={`text-left font-semibold whitespace-nowrap px-3 py-2.5 ${i ? '' : 'sm:pl-6'}`}>{h}</th>)}
                 </tr></thead>
                 <tbody>{list.map((a, i) => (
                   <tr key={a.id} className="border-t border-stone-200 text-stone-800 tabular-nums whitespace-nowrap">
                     <td className="px-3 py-2 sm:pl-6 text-stone-500">{i + 1}</td>
-                    {columns.map(([label, show]) => <td key={label} className="px-3 py-2">{show(a)}</td>)}
+                    {COLUMNS.map(([label, show]) => <td key={label} className="px-3 py-2">{show(a)}</td>)}
                   </tr>
                 ))}</tbody>
               </table>
