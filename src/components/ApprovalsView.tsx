@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRight, Download, BadgeCheck, Ban, CalendarCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Flag, FolderOpen, Link2,
+  AlertTriangle, ArrowRight, Download, BadgeCheck, Ban, CalendarCheck, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock, Flag, FolderOpen,
   History, Hotel, Info, Copy, Loader2, MessageSquare, Navigation, NavigationOff, RefreshCw, Repeat2, RotateCcw, Save, Send, Trash2,
   Users, X,
 } from 'lucide-react';
@@ -752,8 +752,7 @@ const TourTable: React.FC<{
   empty: string;
   /** Show the four subvenue dates as editable columns. */
   dates?: { drafts: Record<string, Segment[]>; onDates: (p: TourPlan, segments: Segment[] | undefined) => void; onSave: (p: TourPlan) => void; busy: boolean };
-  /** Show the chain icon that opens a Tour ID's passenger list. */
-  onPassengers?: (t: ApprovalTour) => void;
+  onPassengers: (t: ApprovalTour) => void;
 }> = ({ plans, selectable, selected, onToggle, onToggleAll, expanded, onExpand, renderDetail, empty, dates, onPassengers }) => {
   const narrow = useNarrow();
   if (!plans.length) return <p className="px-4 sm:px-5 py-8 text-sm text-stone-600">{empty}</p>;
@@ -794,8 +793,8 @@ const TourTable: React.FC<{
                     <span className="block mt-0.5 text-[13px] text-stone-600 tabular-nums">{fmtDay(tripStart(t))} → {fmtDay(tripEnd(t))} · {t.paxTotal} pax ({t.paxFaiz} Faiz / {t.paxHotel} hotel) · {KIND_LABEL[p.kind]}</span>
                     <span className="block mt-1 text-[13px]"><Stays segments={p.segments} /></span>
                   </button>
-                  {onPassengers && <PassengersButton tour={t} onOpen={onPassengers} />}
                 </div>
+                <PassengersButton tour={t} onOpen={onPassengers} className={`mb-3 ${selectable ? 'ml-12' : 'ml-5'}`} />
                 {open && renderDetail(p)}
               </li>
             );
@@ -831,8 +830,8 @@ const TourTable: React.FC<{
                   <td className="pl-2"><Caret open={open} label={t.ref} /></td>
                   <td className="pl-1 pr-3 py-3 whitespace-nowrap">
                     <span className="font-semibold text-stone-950 tabular-nums">{tourLabel(t.ref)}</span>
-                    {onPassengers && <PassengersButton tour={t} onOpen={onPassengers} />}
                     <TourMarks plan={p} />
+                    <PassengersButton tour={t} onOpen={onPassengers} className="mt-1.5 !flex" />
                   </td>
                   {dates ? (
                     <td className="px-3 py-3 max-w-[200px]">
@@ -864,8 +863,9 @@ const ReapprovalTable: React.FC<{
   renderDetail: (p: TourPlan) => React.ReactNode;
   selected: Set<number>;
   onToggle: (id: number) => void;
+  onPassengers: (t: ApprovalTour) => void;
   empty: string;
-}> = ({ plans, expanded, onExpand, renderDetail, selected, onToggle, empty }) => {
+}> = ({ plans, expanded, onExpand, renderDetail, selected, onToggle, onPassengers, empty }) => {
   const box = (p: TourPlan, extra = '') => (
     <input type="checkbox" className={`${check} ${extra} disabled:cursor-not-allowed disabled:opacity-40`} aria-label={`Select ${p.tour.ref}`} disabled={!p.approvable}
       title={p.approvable ? '' : p.blockers[0] ?? 'Already sent to NKERP'} checked={p.approvable && selected.has(p.tour.id)} onChange={() => onToggle(p.tour.id)} />
@@ -899,6 +899,7 @@ const ReapprovalTable: React.FC<{
                 <span className="block mt-0.5 text-[13px] text-stone-600">{REC_STYLE[p.recommendation].label}</span>
               </button>
               </div>
+              <PassengersButton tour={p.tour} onOpen={onPassengers} className="ml-12 mb-3" />
               {open && renderDetail(p)}
             </li>
           );
@@ -925,7 +926,7 @@ const ReapprovalTable: React.FC<{
                 <tr className={`border-t border-stone-200 align-top hover:bg-stone-50 cursor-pointer ${open ? 'bg-stone-50' : ''}`} onClick={() => onExpand(open ? null : p.tour.id)}>
                   <td className="pl-4 sm:pl-5 pr-1 py-3" onClick={e => e.stopPropagation()}>{box(p, 'block')}</td>
                   <td className="pl-2 py-1.5"><Caret open={open} label={p.tour.ref} /></td>
-                  <td className="pl-1 pr-3 py-3 font-semibold text-stone-950 tabular-nums whitespace-nowrap">{tourLabel(p.tour.ref)}<TourMarks plan={p} /></td>
+                  <td className="pl-1 pr-3 py-3 font-semibold text-stone-950 tabular-nums whitespace-nowrap">{tourLabel(p.tour.ref)}<TourMarks plan={p} /><PassengersButton tour={p.tour} onOpen={onPassengers} className="mt-1.5 !flex" /></td>
                   <td className="px-3 py-3 text-stone-800">{p.tour.office}<span className="block text-[13px] text-stone-600 tabular-nums whitespace-nowrap">{fmtDay(tripStart(p.tour))} → {fmtDay(tripEnd(p.tour))}</span></td>
                   <td className="px-3 py-3 text-[13px] text-stone-700"><Stays segments={p.original?.segments ?? []} />{p.original?.paxFaiz !== undefined ? <span className="block text-stone-600 tabular-nums">{p.original.paxFaiz} Faiz</span> : null}</td>
                   <td className="px-3 py-3 text-[13px] text-stone-800">{changed(p).join(' · ') || <span className="text-stone-500">No change found</span>}<ReapprovalReason tour={p.tour} className="mt-0.5 max-w-[26rem]" /></td>
@@ -1507,7 +1508,7 @@ export const ApprovalsView: React.FC = () => {
           right={approveSelected}>
           <CardNote>Submitted (no dustbin), fly mark red, city stays resolved, and within the limits after keeping the buffer. Order: re-approvals, then Faiz Husaini offices, then the rest, by arrival. Open a Tour ID to check its chat and dates before approving. Awaiting, re-approval and pending-submission Tour IDs can be selected from their own lists too; the selection is shared.</CardNote>
           <TourTable plans={shown} selectable selected={selected} expanded={expanded} onExpand={setExpanded} renderDetail={detail}
-            onToggle={toggle} onToggleAll={toggleAll} dates={dateColumns}
+            onToggle={toggle} onToggleAll={toggleAll} dates={dateColumns} onPassengers={setPassengersOf}
             empty={none('Nothing is ready to approve right now. Tour IDs appear here once they are submitted and fit the limits.')} />
         </Card>
       )}
@@ -1515,7 +1516,7 @@ export const ApprovalsView: React.FC = () => {
       {section === 'reapproval' && (
         <Card title={`Re-approval review list · ${lists.reapproval.length}`} right={approveSelected}>
           <CardNote>Every Tour ID that comes for re-approval is flagged here for your review, with what changed since the previous approval (venue, subvenue, departure dates, hotel and Faiz accommodation). Marking it reviewed is optional: you can approve it once you have checked the changes. Only an unsaved itinerary (fly mark not red) blocks approval.</CardNote>
-          <ReapprovalTable plans={shown} expanded={expanded} onExpand={setExpanded} renderDetail={detail} selected={selected} onToggle={toggle}
+          <ReapprovalTable plans={shown} expanded={expanded} onExpand={setExpanded} renderDetail={detail} selected={selected} onToggle={toggle} onPassengers={setPassengersOf}
             empty={none('No Tour ID has come for re-approval. Tours submitted again after an approval appear here with what changed.')} />
         </Card>
       )}
@@ -1523,7 +1524,7 @@ export const ApprovalsView: React.FC = () => {
       {section === 'awaiting' && (
         <Card title={`Submitted, awaiting approval · ${lists.awaiting.length}`} right={approveSelected}>
           <CardNote>Complete submissions held back: over capacity, dates the AI read from the chat that need your confirmation, missing chat dates, itinerary not saved, or something to resolve. The reason shows on each row. Edit the Karbala and Najaf dates in the row (the plan and capacity recalculate at once), tick the Tour IDs and approve them together. Awaiting status does not stop approval. Only Tour IDs whose itinerary is not saved (fly mark not red), or that NKERP cannot take from the planner, cannot be selected; a hotel tour becomes selectable once its dates are entered.</CardNote>
-          <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} empty={none('Nothing is waiting.')} />
+          <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} onPassengers={setPassengersOf} empty={none('Nothing is waiting.')} />
         </Card>
       )}
 
@@ -1531,13 +1532,13 @@ export const ApprovalsView: React.FC = () => {
         <Card title={`Pending submission (dustbin sign) · ${lists.pending.length}`}
           right={<><button type="button" className={`${btn.secondary} max-md:w-full`} onClick={() => setFollowUps(true)}><MessageSquare className="w-4 h-4" />WhatsApp follow-ups ({plan.plans.filter(needsFollowUp).length})</button>{approveSelected}</>}>
           <CardNote><span className="font-semibold text-stone-800 tabular-nums">Cut-off: {s.cutoffDays} days before arrival.</span> Outside the cut-off: wait for the Tour Operator. Inside it: the Tour ID is flagged for urgent follow-up; contact the Tour Operator from its NKERP chat box (or WhatsApp) until the dustbin sign disappears. The dustbin sign is a warning, not a restriction: you can still select and approve a Tour ID if required. Once it disappears the Tour ID moves to the normal approval lists. Their Faiz pax are kept free as buffer.</CardNote>
-          <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} empty={none('Every Tour ID in the window has completed its submission.')} />
+          <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} onPassengers={setPassengersOf} empty={none('Every Tour ID in the window has completed its submission.')} />
         </Card>
       )}
 
       {section === 'all' && (
         <Card title={`All Tour IDs · ${lists.all.length}`} right={approveSelected}>
-          <CardNote>New approvals, re-approvals, awaiting and pending-submission Tour IDs together. Select the ones you want to approve; nothing is selected for you. The chain icon <Link2 className="inline w-3.5 h-3.5 -mt-0.5 text-brand-700" aria-hidden="true" /> opens a Tour ID's passenger list.</CardNote>
+          <CardNote>New approvals, re-approvals, awaiting and pending-submission Tour IDs together. Select the ones you want to approve; nothing is selected for you.</CardNote>
           <TourTable plans={shown} selectable selected={selected} onToggle={toggle} onToggleAll={toggleAll} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} onPassengers={setPassengersOf} empty={none('No Tour IDs in the queues.')} />
         </Card>
       )}
@@ -1560,7 +1561,7 @@ export const ApprovalsView: React.FC = () => {
                     <tbody>
                       {shownApproved.slice(0, 200).map(t => (
                         <tr key={t.id} className="border-t border-stone-200 hover:bg-stone-50">
-                          <td className="pl-4 sm:pl-5 pr-3 py-2.5 font-semibold text-stone-950 tabular-nums whitespace-nowrap">{tourLabel(t.ref)}{state.records[String(t.id)]?.revisions?.length ? <span title="Changed from the planner before"><History className="inline w-3.5 h-3.5 ml-1.5 -mt-0.5 text-stone-500" /></span> : null}</td>
+                          <td className="pl-4 sm:pl-5 pr-3 py-2.5 font-semibold text-stone-950 tabular-nums whitespace-nowrap">{tourLabel(t.ref)}{state.records[String(t.id)]?.revisions?.length ? <span title="Changed from the planner before"><History className="inline w-3.5 h-3.5 ml-1.5 -mt-0.5 text-stone-500" /></span> : null}<PassengersButton tour={t} onOpen={setPassengersOf} className="mt-1.5 !flex" /></td>
                           <td className="px-3 py-2.5 text-stone-800 max-w-[220px] truncate" title={t.office}>{t.office || '—'}</td>
                           <td className="px-3 py-2.5 whitespace-nowrap tabular-nums text-stone-700">{fmtDay(tripStart(t))} → {fmtDay(tripEnd(t))}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-stone-900">{t.paxTotal} <span className="text-stone-500 text-[13px]">({t.paxFaiz} / {t.paxHotel})</span></td>
@@ -1583,7 +1584,7 @@ export const ApprovalsView: React.FC = () => {
 
             <Card title={`Opened for a change · ${approvedPlans.length}`}>
               <CardNote>Each opened Tour ID is planned with the queues: its approved stays come out of the capacity and your new dates and pax go in. Unsaved dates and accommodation show in the capacity at once; save them, then Re-approve in NKERP.</CardNote>
-              <TourTable plans={approvedPlans} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns}
+              <TourTable plans={approvedPlans} expanded={expanded} onExpand={setExpanded} renderDetail={detail} dates={dateColumns} onPassengers={setPassengersOf}
                 empty="No approved Tour ID is open. Search above and open one to change it." />
             </Card>
           </div>

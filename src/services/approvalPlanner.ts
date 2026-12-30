@@ -1451,8 +1451,13 @@ export function paxChange(detail: Record<string, any>, pax?: PaxSplit | null): P
 
 /** An NKERP applicant as the approval form's "Applicant Details" list shows it. */
 export interface Applicant { id: number; its: string; name: string; age: number | null; faiz: boolean; counted: boolean; infant: boolean;
-  /** The rest of what NKERP's own passenger list shows. */
-  dob: string; gender: string; dummy: boolean; lead: boolean; nationality: string }
+  /** The rest of what NKERP's own View Applicant list shows. */
+  dob: string; gender: string; dummy: boolean; lead: boolean; nationality: string; birthPlace: string; safaiChitthi: string;
+  /** NKERP's Accommodation column: everyone except "Not Required". */
+  accommodation: boolean; passport?: Passport }
+export interface Passport { number: string; name: string; issuedAt: string; issued: string; expires: string }
+/** `no-key`: the app has no access key, so passports are never sent. `locked`: this device did not give the right key. */
+export interface PassengerList { passengers: Applicant[]; passports: 'shown' | 'locked' | 'no-key' }
 
 /**
  * Whether NKERP's approval form asks for each applicant's "Accommodation Required" before approving a new Faiz

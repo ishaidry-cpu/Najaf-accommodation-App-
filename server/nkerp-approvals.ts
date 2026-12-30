@@ -16,7 +16,7 @@ import { nkerpLogin } from './nkerp-sync/credentials.js';
 import type { NkRecord } from './nkerp-sync/types.js';
 import { read, transaction, write } from './accommodation-store.js';
 import {
-  accommodationOf, addDays, type Applicant, type ApprovedTour, applicantsMustMatch, type ApprovalRecord, type ChatSend, type ApprovalSettings, type ApprovalSnapshot,
+  accommodationOf, addDays, type Applicant, type Passport, type ApprovedTour, applicantsMustMatch, type ApprovalRecord, type ChatSend, type ApprovalSettings, type ApprovalSnapshot,
   type ApprovalTour, approvalPayload, cityFromId, type DayCell, dustbinVisible, factsOf, instantMs, latestPlanSet, localDay, midnightUtc,
   lastReapprovalRequest, normalizeApprovalSettings, type PaxSplit, paxChange, reopenPayload, type Revision, type Segment, segmentProblems,
   SENT_FOR_REAPPROVAL, todayBaghdad, tripEnd,
@@ -286,18 +286,27 @@ export class ApprovalError extends Error {
 }
 
 const applicantRows = (r: NkRecord): NkRecord[] => (Array.isArray(r.Applicants) ? r.Applicants : []).filter((a: NkRecord) => a && !a.IsCancellation);
+/** A date without its time; NKERP's empty date (0001-01-01) is blank. */
+const dateOnly = (v: unknown) => str(v).slice(0, 10).replace(/^0001-.*/, '');
 const applicantOf = (a: NkRecord): Applicant => ({
   id: int(a.Id), its: str(a.User?.ITSId ?? a.ITSId), age: a.Age == null ? null : int(a.Age), infant: Boolean(a.IsInfant),
   name: [a.User?.Title, a.User?.FirstName, a.User?.MiddleName, a.User?.LastName].map(str).filter(Boolean).join(' ') || str(a.FullName || a.Name),
   faiz: int(a.AccomodationOptionId) === 2, counted: a.IsActive === true && a.IsInfant === false && a.IsDummy === false,
-  dob: str(a.DateOfBirth).slice(0, 10), gender: str(a.GenderName), dummy: Boolean(a.IsDummy), lead: Boolean(a.IsLead), nationality: str(a.Nationality),
+  dob: dateOnly(a.DateOfBirth), gender: str(a.GenderName), dummy: Boolean(a.IsDummy), lead: Boolean(a.IsLead), nationality: str(a.Nationality),
+  birthPlace: str(a.BirthPlace), safaiChitthi: dateOnly(a.SafaiChitthiDate), accommodation: int(a.AccomodationOptionId) !== 3,
+});
+/** Kept out of applicantOf: passport details are only for a device with the access key. */
+const passportOf = (a: NkRecord): Passport => ({
+  number: str(a.PassportNumber), name: [a.PassportFirstName, a.PassportMiddleName, a.PassportLastName].map(str).filter(Boolean).join(' '),
+  issuedAt: str(a.PlaceOfIssue), issued: dateOnly(a.PassportIssuesDate), expires: dateOnly(a.PassportExpiryDate),
 });
 
-/** A Tour ID's passenger list, as the chain icon on NKERP's tour list shows it. Read only. */
-export async function tourPassengers(client: ApprovalApi, id: number) {
-  const tour = knownTour(int(id));
+/** A Tour ID's applicants (queues, or NKERP's Approved list), as NKERP's View Applicant shows them. Read only. */
+export async function tourPassengers(client: ApprovalApi, id: number, withPassports = false): Promise<Applicant[]> {
+  const tour = knownTour(int(id)) ?? approvedList().tours.find(t => t.id === int(id));
   if (!tour) throw new ApprovalError('This Tour ID is not in the planner. Refresh and try again.', 404);
-  return { passengers: applicantRows(await client.read(`api/tours/getApplicants/${tour.id}`)).map(applicantOf) };
+  return applicantRows(await client.read(`api/tours/getApplicants/${tour.id}`)).filter(a => a.IsActive !== false)
+    .map(a => ({ ...applicantOf(a), ...(withPassports ? { passport: passportOf(a) } : {}) }));
 }
 
 /** NKERP's applicants for a tour, as its approval form reads them before a Faiz pax change. */
