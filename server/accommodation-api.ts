@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { NkerpClient } from './nkerp-sync/nkerpClient.js';
 import { credentialStatus, MissingCredentials } from './nkerp-sync/credentials.js';
 import { norm, familyNo, joinTarget, personKey } from './nkerp-sync/util.js';
-import { dispatch, json, type HandlerDeps } from './nkerp-sync/handlers.js';
+import { checkAccess, dispatch, json, type HandlerDeps } from './nkerp-sync/handlers.js';
 import { photoIndex, photoResponse } from './nkerp-photos.js';
 import { createPull, explainTour, removalKey, type HiddenStay, type StoredReservation } from './nkerp-pull.js';
 import { expiry, guests, localHistory, prune, read, removals, rooms, stayDates, transaction, write } from './accommodation-store.js';
@@ -240,7 +240,11 @@ export function accommodationApi(onChange: () => void = () => {}) {
           }
           if (action === 'edit') { saveEdit(body as never); invalidate(); return json(approvalState()); }
           if (action === 'accommodation') { saveAccommodation(body as never); invalidate(); return json(approvalState()); }
-          if (action === 'passengers') return json(await tourPassengers(approvalClient(false, AbortSignal.timeout(60_000)), Number(body.id)));
+          if (action === 'passengers') {
+            // The app has no login, so passport details need the access key; without one set they are never sent.
+            const passports = !process.env.NKERP_SYNC_ACCESS_KEY?.trim() ? 'no-key' : checkAccess(req) ? 'locked' : 'shown';
+            return json({ passports, passengers: await tourPassengers(approvalClient(false, AbortSignal.timeout(60_000)), Number(body.id), passports === 'shown') });
+          }
           if (action === 'applicants') {
             return json(await applicantChoice(approvalClient(false, AbortSignal.timeout(60_000)), body as never));
           }
