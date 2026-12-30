@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { withStore, type StorageDriver } from '../../accommodation-store.js';
 import { approveTour, collectApprovals, mergeRecords, records, type ApprovalApi, APPROVE, approvalReads, SAVE_CHAT, sendChat, snapshot,
   saveAccommodation, UPDATE_APPLICANTS, UPDATE_TOUR, searchApproved, openApproved, reapproveApproved, saveEdit, saveRemarks,
-  approvedList, approvedOpen, sendForReapproval, tourPassengers } from '../../nkerp-approvals.js';
+  approvedList, approvedOpen, saveWhatIf, sendForReapproval, tourPassengers, whatIfPlans } from '../../nkerp-approvals.js';
 import { Rejected } from '../nkerpClient.js';
 import type { NkRecord } from '../types.js';
 
@@ -320,6 +320,23 @@ test('keeps the approver\'s remarks with the Tour ID for the awaiting-approvals 
   saveRemarks({ id: 101, remarks: '' });
   assert.equal(records()['101'].remarks, undefined);
   assert.throws(() => saveRemarks({ id: 999, remarks: 'x' }), /not in the latest approval queues/);
+}));
+
+test('What-If plans are kept by name in the app and change neither NKERP nor a Tour ID\'s record', () => withStore(memory(), async () => {
+  const nk = new FakeNkerp();
+  await collectApprovals(nk, now);
+  const before = JSON.stringify([records(), snapshot()]), calls = nk.calls.length;
+  const items = [{ id: 101, ref: 'NKERP/TOUR/2026/101', modifiedOn: 'v1', segments: [{ city: 'KARBALA', start: '2026-12-10', end: '2026-12-14' }], paxFaiz: 4, paxHotel: 0 }];
+  saveWhatIf({ name: 'Najaf first', items, by: 'Admin A' });
+  saveWhatIf({ name: 'Other', items });
+  saveWhatIf({ name: ' najaf FIRST ', items: [{ ...items[0], paxFaiz: 2, paxHotel: 2 }] });
+  assert.deepEqual(whatIfPlans().map(p => [p.name, p.items[0].paxFaiz]), [['najaf FIRST', 2], ['Other', 4]]);
+  assert.throws(() => saveWhatIf({ name: ' ', items }), /name/);
+  assert.throws(() => saveWhatIf({ name: 'Empty', items: [] }), /Add a Tour ID/);
+  saveWhatIf({ name: 'Other', items: null });
+  assert.equal(whatIfPlans().length, 1);
+  assert.equal(JSON.stringify([records(), snapshot()]), before);
+  assert.deepEqual([nk.calls.length, nk.writes.length], [calls, 0]);
 }));
 
 const approvedFake = async (o: NkRecord = {}) => {

@@ -1,3 +1,4 @@
+import type { WhatIfItem, WhatIfPlan } from './approvalWhatIf';
 import type { Applicant, ApprovalRecord, ApprovalSettings, ApprovalSnapshot, ApprovalTour, ApprovedTour, Segment } from './approvalPlanner';
 
 export interface ApprovalState {
@@ -7,6 +8,8 @@ export interface ApprovalState {
   refresh: { running: boolean; error: string | null };
   /** NKERP's Approved list (the last search) and the approved Tour IDs opened for a change. */
   approved?: { at: string | null; window: { from: string; to: string } | null; tours: ApprovalTour[]; open: Record<string, ApprovedTour> };
+  /** What-If approval plans kept in the app, the latest saved first. */
+  whatIfs?: WhatIfPlan[];
 }
 
 async function call<T>(path: string, body?: unknown): Promise<T> {
@@ -24,6 +27,8 @@ export const saveApprovalEdit = (id: number, segments: Segment[] | null, modifie
   call<ApprovalState>('/edit', { id, segments, modifiedOn, by, confirmed });
 export const saveApprovalAccommodation = (id: number, paxFaiz: number | null, paxHotel: number | null, by?: string) =>
   call<ApprovalState>('/accommodation', { id, paxFaiz, paxHotel, by });
+/** Keep a What-If plan in the app under its name (null removes it). NKERP is not involved. */
+export const saveWhatIfPlan = (name: string, items: WhatIfItem[] | null, by?: string) => call<ApprovalState>('/what-if', { name, items, by });
 export const loadApplicants = (id: number, paxFaiz: number) =>
   call<{ applicants: Applicant[]; mustMatch: boolean; hasApplicants: boolean }>('/applicants', { id, paxFaiz });
 /** The Tour ID's applicants from NKERP, with their passport details. */

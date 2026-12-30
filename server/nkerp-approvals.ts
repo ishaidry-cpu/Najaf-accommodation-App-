@@ -21,6 +21,7 @@ import {
   lastReapprovalRequest, normalizeApprovalSettings, type PaxSplit, paxChange, reopenPayload, type Revision, type Segment, segmentProblems,
   SENT_FOR_REAPPROVAL, todayBaghdad, tripEnd,
 } from '../src/services/approvalPlanner.js';
+import { normalizeWhatIfItems, type WhatIfPlan } from '../src/services/approvalWhatIf.js';
 
 export const QUEUE = 'api/tours/getpendingtours';
 export const DASHBOARD = 'api/tours/getAccommodationStatusDashBoard';
@@ -816,6 +817,24 @@ export function saveRemarks(input: { id: number; remarks: string; by?: string })
     all[id] = rec;
     write('approval-records', all);
     return rec;
+  });
+}
+
+/** What-If approval plans, the latest saved first. They live in the app only: nothing here reads or writes NKERP or a Tour ID's record. */
+export const whatIfPlans = () => read<WhatIfPlan[]>('approval-what-ifs', []);
+/** Keep a plan under its name, replacing the one with that name; `items` null removes it. */
+export function saveWhatIf(input: { name: string; items: unknown; by?: string }) {
+  return transaction(() => {
+    const name = cleanName(input.name), by = cleanName(input.by);
+    if (!name) throw new ApprovalError('Give the plan a name first.');
+    const plans = whatIfPlans().filter(p => p.name.toLowerCase() !== name.toLowerCase());
+    if (input.items !== null) {
+      const items = normalizeWhatIfItems(input.items);
+      if (!items.length) throw new ApprovalError('Add a Tour ID to the plan first.');
+      if (plans.length >= 50) throw new ApprovalError('50 plans are saved already. Delete one you no longer need first.');
+      plans.unshift({ name, at: new Date().toISOString(), ...(by ? { by } : {}), items });
+    }
+    write('approval-what-ifs', plans);
   });
 }
 

@@ -12,7 +12,7 @@ import { generateSaifeeBurhani114Rooms, generateBadriRooms, reconcileOfficialSai
 import type { Room } from '../src/types/index.js';
 import { applicantChoice, ApprovalError, approvalClient, approvedList, approvedOpen, approveTour, createApprovalRefresh, openApproved, reapproveApproved,
   records as approvalRecords, reloadChat, saveAccommodation, saveEdit, saveReview, saveRemarks, searchApproved, sendChat, sendForReapproval,
-  settings as approvalSettings, snapshot as approvalSnapshot, tourPassengers } from './nkerp-approvals.js';
+  saveWhatIf, settings as approvalSettings, snapshot as approvalSnapshot, tourPassengers, whatIfPlans } from './nkerp-approvals.js';
 import { normalizeApprovalSettings } from '../src/services/approvalPlanner.js';
 import { recordSlip, SlipError, slips } from './slips.js';
 import { refreshReshuffle, ReshuffleError, reshuffleRunning, reshuffleSettings, reshuffleSnapshot, saveReshuffleSettings } from './reshuffle.js';
@@ -115,7 +115,7 @@ export function accommodationApi(onChange: () => void = () => {}) {
   const pull = createPull(invalidate);
   const approvals = createApprovalRefresh();
   const approvalState = () => ({ snapshot: approvalSnapshot(), records: approvalRecords(), settings: approvalSettings(),
-    refresh: { ...approvals.status }, approved: { ...approvedList(), open: approvedOpen() } });
+    refresh: { ...approvals.status }, approved: { ...approvedList(), open: approvedOpen() }, whatIfs: whatIfPlans() });
   const reshuffleState = () => ({ snapshot: reshuffleSnapshot(), settings: reshuffleSettings(), running: reshuffleRunning() });
   const deps: HandlerDeps = {
     credentials: credentialStatus,
@@ -267,6 +267,7 @@ export function accommodationApi(onChange: () => void = () => {}) {
             return json({ record, ...approvalState() });
           }
           if (action === 'review') { saveReview(body as never); invalidate(); return json(approvalState()); }
+          if (action === 'what-if') { saveWhatIf(body as never); invalidate(); return json(approvalState()); }
           if (action === 'remarks') { saveRemarks(body as never); invalidate(); return json(approvalState()); }
           if (action === 'settings') {
             const saved = {...read('settings',{}), approvalSettings: normalizeApprovalSettings(body)};

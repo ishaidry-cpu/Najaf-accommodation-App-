@@ -231,6 +231,8 @@ export const addDays = (d: string, n: number) => iso(Date.parse(d + 'T00:00:00Z'
 export const daysBetween = (a: string, b: string) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / DAY);
 export function dayRange(start: string, end: string): string[] {
   const out: string[] = [];
+  // A date box cleared while it is being edited has no days yet.
+  if (!start) return out;
   for (let d = start; d <= end && out.length < 400; d = addDays(d, 1)) out.push(d);
   return out;
 }
@@ -1083,6 +1085,21 @@ export const accommodationOf = (t: Pick<ApprovalTour, 'modifiedOn' | 'paxTotal' 
   if (!a || a.modifiedOn !== t.modifiedOn || a.paxFaiz + a.paxHotel !== t.paxTotal) return null;
   return a.paxFaiz === t.paxFaiz && a.paxHotel === t.paxHotel ? null : a;
 };
+
+/** The records with dates and Faiz / hotel pax that are not saved (by Tour ID) laid over them, so the plan can be worked out with them. */
+export function overlayRecords(records: Record<string, ApprovalRecord>, tours: ApprovalTour[],
+  segments: Record<string, Segment[]>, pax: Record<string, PaxSplit>): Record<string, ApprovalRecord> {
+  const out = { ...records };
+  const base = (id: string, tour: ApprovalTour) => out[id] ?? { id: tour.id, ref: tour.ref, office: tour.office, status: 'new', firstSeenAt: '', lastSeenAt: '', history: [] } as ApprovalRecord;
+  for (const id of new Set([...Object.keys(segments), ...Object.keys(pax)])) {
+    const tour = tours.find(t => String(t.id) === id);
+    if (!tour) continue;
+    if (segments[id]) out[id] = { ...base(id, tour), edits: { segments: segments[id], at: '', modifiedOn: tour.modifiedOn } };
+    if (pax[id]) out[id] = { ...base(id, tour), accommodation: { paxFaiz: pax[id].faiz, paxHotel: pax[id].hotel, at: '', modifiedOn: tour.modifiedOn,
+      nkerp: out[id]?.accommodation?.nkerp ?? { faiz: tour.paxFaiz, hotel: tour.paxHotel } } };
+  }
+  return out;
+}
 
 function impactOf(segments: Segment[], pax: number, base: Load, limits: Record<City, number>, present: Load = emptyLoad()): { impact: DayImpact[]; over: DayImpact[] } {
   const add = emptyLoad();
