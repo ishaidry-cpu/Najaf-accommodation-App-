@@ -507,11 +507,16 @@ describe('reopening an approved Tour ID', () => {
     CountryId: 5, CityId: 0, PackageId: null, IsTransportRequired: true, ModifiedOn: 'm',
     TransportItinerary: [{ ArrivalDateTimeZone: '2026-12-10T08:00:00', DepartureDateTimeZone: '2026-12-14T08:00:00' }],
     TourSubvenuePlan: [{ Id: 1, SubvenueId: 4, StartDate: '2026-12-09T21:00:00', EndDate: '2026-12-13T21:00:00' }] };
-  it('builds NKERP\'s approved-tour Update with nothing changed', () => {
+  it('requires both NKERP resets on every reopen while keeping trip, transport and Mawaid intact', () => {
     const b = reopenPayload(status);
     assert.equal(b.ModifiedOn, undefined);
     assert.equal(b.StartDate, '2026-12-10T05:00:00.000Z');
     assert.deepEqual([b.CountryId, b.CityId, b.LinkTourId, b.PackageId, b.IsApprovedWithAccommodation], [5, -1, 0, 0, true]);
+    assert.deepEqual([b.IsAccommodationChanged, b.IsZiyaratCreated, b.IsZiyaratGroupReset, b.IsTransportChanged, b.IsMawaidChanged],
+      [true, true, false, false, false]);
+    const grouped = reopenPayload(status, { remarks: 'Review dates', ziyaratGroup: true });
+    assert.deepEqual([grouped.IsAccommodationChanged, grouped.IsZiyaratCreated, grouped.IsZiyaratGroupReset, grouped.Remarks],
+      [true, true, true, 'Review dates']);
     assert.deepEqual((b.TourSubvenuePlan as { planEndDate: string }[])[0].planEndDate, '2026-12-13T21:00:00');
   });
   it('refuses what NKERP\'s Update form would stop or ask about', () => {

@@ -25,7 +25,7 @@ import {
   sendChatToNkerp, sendTourForReapproval,
 } from '../services/approvalsApi';
 import { APPROVAL_STATUSES, approvalStatus, isFiltered, type ListFilters, type ListRow, listTours, NO_FILTERS } from '../services/approvalList';
-import { FilterBar, PassengersButton, PassengersDialog, SendBackDialog } from './ApprovalListTools';
+import { DeallocationConfirmation, FilterBar, PassengersButton, PassengersDialog, SendBackDialog } from './ApprovalListTools';
 import { ApprovalExportDialog } from './ApprovalExportDialog';
 import { awaitingApproval } from '../services/approvalExport';
 
@@ -147,9 +147,15 @@ const TourMarks: React.FC<{ plan: TourPlan }> = ({ plan: { tour: t, urgent } }) 
 
 // ------------------------------------------------------------------------------------------------ confirm
 
-interface ConfirmState { title: string; body: React.ReactNode; action: string; onConfirm: () => void }
-const ConfirmDialog: React.FC<{ state: ConfirmState | null; onClose: () => void }> = ({ state, onClose }) => {
-  if (!state) return null;
+function checkReopen(record: ApprovalRecord) {
+  if (record.reopen?.deallocation && record.reopen.state === 'sent') return;
+  const message = record.reopen?.message || 'NKERP did not confirm deallocation.';
+  throw new Error(`Re-approval stopped. ${message} Check the rooms and Ziyarat schedules in NKERP, then choose “Refresh from NKERP”.`);
+}
+
+interface ConfirmState { title: string; body: React.ReactNode; action: string; onConfirm: () => void; deallocation?: boolean }
+const ConfirmDialog: React.FC<{ state: ConfirmState; onClose: () => void }> = ({ state, onClose }) => {
+  const [confirmed, setConfirmed] = useState(false);
   return (
     <div className={`${modalScrim} !z-[80]`} role="dialog" aria-modal="true" aria-label={state.title}>
       <div className={`${modalCard} max-w-lg`}>
@@ -157,10 +163,13 @@ const ConfirmDialog: React.FC<{ state: ConfirmState | null; onClose: () => void 
           <h3 className={modalTitle}>{state.title}</h3>
           <button type="button" onClick={onClose} className={`${modalClose} max-md:w-10 max-md:h-10`} aria-label="Close"><X className="w-5 h-5" /></button>
         </div>
-        <div className="px-5 sm:px-6 py-5 text-sm leading-relaxed text-stone-700 space-y-3 overflow-y-auto">{state.body}</div>
+        <div className="px-5 sm:px-6 py-5 text-sm leading-relaxed text-stone-700 space-y-3 overflow-y-auto">
+          {state.body}
+          {state.deallocation && <DeallocationConfirmation checked={confirmed} onChange={setConfirmed} />}
+        </div>
         <div className={modalFooter}>
           <button type="button" className={btn.secondary} onClick={onClose}>Cancel</button>
-          <button type="button" className={btn.primary} onClick={() => { onClose(); state.onConfirm(); }}>{state.action}</button>
+          <button type="button" className={btn.primary} disabled={state.deallocation && !confirmed} onClick={() => { onClose(); state.onConfirm(); }}>{state.action}</button>
         </div>
       </div>
     </div>
@@ -694,7 +703,9 @@ const TourDetail: React.FC<{
 
       <div className="mt-6 flex flex-col gap-3 border-t border-stone-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="text-[13px] leading-relaxed text-stone-600">
-          {approved ? <>Approved in NKERP: <span className="font-semibold text-stone-900">{fmtSegments(approved.segments)}</span>. Re-approving sends NKERP's approved-tour Update (it returns the Tour ID to the approval queue), then approves it with these dates and pax.</>
+          {approved && p.record?.reopen?.state === 'uncertain' &&
+            <p className="mb-1.5 font-semibold text-rose-700">Deallocation unverified. {p.record.reopen.message} Check NKERP and refresh.</p>}
+          {approved ? <>Approved in NKERP: <span className="font-semibold text-stone-900">{fmtSegments(approved.segments)}</span>. Re-approving deallocates all rooms and Ziyarat schedules in NKERP before approving these dates and pax. Portal rooms stay unchanged.</>
             : sentState ? <>Last approval: <span className="font-semibold text-stone-900">{sentState.state === 'api_reported_approved' ? 'accepted by NKERP' : sentState.state === 'api_rejected' ? 'refused by NKERP' : sentState.state === 'attempting' ? 'sending' : 'result unknown (not resent)'}</span> {ago(sentState.at)}{sentState.message ? ` · ${sentState.message}` : ''}</> : 'Not approved from the planner yet.'}
         </div>
         <button type="button" className={`${btn.primary} shrink-0`} onClick={onApprove}
@@ -1475,8 +1486,9 @@ export const ApprovalsView: React.FC = () => {
     setConfirm({
       title: `Re-approve ${p.tour.ref} in NKERP?`,
       action: 'Re-approve in NKERP',
+      deallocation: true,
       body: <>
-        <p>The app sends NKERP's approved-tour Update (nothing else changed), which returns this Tour ID to NKERP's approval queue, then approves it with:</p>
+        <p>Once NKERP confirms deallocation and returns this Tour ID to its queue, the app will approve the new dates and pax.</p>
         <ul className="rounded-lg bg-stone-50 ring-1 ring-inset ring-stone-200 divide-y divide-stone-200 text-[13px] leading-relaxed">
           <li className="px-3.5 py-2"><span className="text-stone-500">Approved now: </span>{fmtSegments(o.segments)} · {paxText({ paxFaiz: p.nkerpPax?.faiz ?? p.tour.paxFaiz, paxHotel: p.nkerpPax?.hotel ?? p.tour.paxHotel })}</li>
           <li className="px-3.5 py-2"><span className="text-stone-500">New: </span><span className="font-semibold text-stone-950">{fmtSegments(p.segments)} · {paxText(p.tour)}</span></li>
@@ -1486,10 +1498,13 @@ export const ApprovalsView: React.FC = () => {
       </>,
       onConfirm: async () => {
         setBusy(true);
+        setError(null);
+        setNotice(null);
         try {
           const faizApplicants = await faizApplicantsFor(p);
           const r = await reapproveApprovedTour(p.tour.id, p.segments, p.tour.modifiedOn, by, faizApplicants);
           setState(r);
+          checkReopen(r.record);
           const last = r.record.revisions?.[r.record.revisions.length - 1];
           setNotice(`${p.tour.ref}: ${last?.latestStatus ?? 'sent'}${last?.note ? ` · ${last.note}` : ''}`);
         } catch (e) { setError(e instanceof Error ? e.message : 'The Tour ID could not be re-approved.'); }
@@ -1566,10 +1581,12 @@ export const ApprovalsView: React.FC = () => {
   };
 
   const sendForReapproval = async (t: ApprovalTour, remark: string) => {
+    setError(null);
+    setNotice(null);
     const r = await sendTourForReapproval(t.id, remark, by);
     setState(r);
-    if (r.record.reopen?.state !== 'sent') throw new Error(r.record.reopen?.state === 'refused' ? `NKERP refused it: ${r.record.reopen.message}` : 'NKERP did not answer, so it is not known whether it was sent. Check the Tour ID in NKERP; it is not sent twice.');
-    setNotice(`${t.ref} was sent for re-approval. It is now under Re-approvals.`);
+    checkReopen(r.record);
+    setNotice(`NKERP confirmed all rooms and Ziyarat schedules are clear for ${t.ref}. It is now under Re-approvals. Portal rooms are unchanged.`);
   };
 
   if (!state || !plan) {
@@ -1821,7 +1838,7 @@ export const ApprovalsView: React.FC = () => {
             <Card title="Approved Tour IDs: change and re-approve" right={
               <button type="button" className={`${btn.secondary} max-md:w-full`} disabled={approvedBusy !== null} onClick={() => void searchApproved(true)}>
                 {approvedBusy === 'search' ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}{state.approved?.at ? 'Read again from NKERP' : 'Read approved Tour IDs from NKERP'}</button>}>
-              <CardNote><span className="font-semibold text-stone-800">Send for re-approval</span> asks for a reason and moves the Tour ID to Re-approvals with its approval history. Or open an approved Tour ID to change its Najaf and Karbala dates or move pax between Faiz and hotel accommodation, see the capacity impact, and re-approve it in NKERP from here. The app sends NKERP's approved-tour Update, which returns the Tour ID to the approval queue, then approves it with your changes. The original and the revised details, who changed them and when are kept in its history. {state.approved?.at ? <>Read from NKERP {ago(state.approved.at)}{state.approved.window ? ` · arrivals ${fmtDay(state.approved.window.from)}–${fmtDay(state.approved.window.to, true)}` : ''}.</> : 'Nothing read yet.'}</CardNote>
+              <CardNote><span className="font-semibold text-stone-800">Send for re-approval</span> asks for a reason and keeps the approval history. Or open a tour to change its city dates or Faiz and hotel pax and re-approve it. Both actions require deallocating all rooms and Ziyarat schedules in NKERP. Room allocations in this portal stay unchanged. {state.approved?.at ? <>Read from NKERP {ago(state.approved.at)}{state.approved.window ? ` · arrivals ${fmtDay(state.approved.window.from)}–${fmtDay(state.approved.window.to, true)}` : ''}.</> : 'Nothing read yet.'}</CardNote>
               {approvedTours.length ? (
                 <div className="overflow-x-auto max-h-[420px]">
                   <table className="min-w-full text-sm">
@@ -1838,6 +1855,8 @@ export const ApprovalsView: React.FC = () => {
                           <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-stone-900">{t.paxTotal} <span className="text-stone-500 text-[13px]">({t.paxFaiz} / {t.paxHotel})</span></td>
                           <td className="px-3 py-2.5 text-[13px]"><Stays segments={t.previousPlans} /></td>
                           <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {state.records[String(t.id)]?.reopen?.state === 'uncertain' &&
+                              <p className="mb-1.5 text-[13px] text-rose-700">Deallocation unverified. Check NKERP and refresh.</p>}
                             <button type="button" className={`${btnSm.secondary} max-md:h-10 mr-1.5`} disabled={busy || approvedBusy !== null} onClick={() => setSendBack(t)}>
                               <Repeat2 className="w-4 h-4" />Send for re-approval</button>
                             <button type="button" className={`${btnSm.secondary} max-md:h-10`} disabled={approvedBusy !== null} onClick={() => void openApproved(t.id)}>
@@ -1935,7 +1954,7 @@ export const ApprovalsView: React.FC = () => {
         <li className="flex items-start gap-1.5"><Navigation className="w-3.5 h-3.5 mt-0.5 shrink-0 text-rose-600 fill-rose-600" />Fly mark red: itinerary saved. Only an unsaved itinerary blocks approval.</li>
       </ul>
 
-      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      {confirm && <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />}
       {passengersOf && <PassengersDialog tour={passengersOf} onClose={() => setPassengersOf(null)} />}
       {sendBack && <SendBackDialog tour={sendBack} by={by} onSend={remark => sendForReapproval(sendBack, remark)} onClose={() => setSendBack(null)} />}
       {followUps && <FollowUpsDialog plans={plan.plans} onClose={() => setFollowUps(false)} />}

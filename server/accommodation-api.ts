@@ -254,15 +254,13 @@ export function accommodationApi(onChange: () => void = () => {}) {
             invalidate();
             return json(approvalState());
           }
-          if (action === 'approved/send-back') {
-            if (body.confirm !== true) return json({error:'Confirm sending it for re-approval first.'},400);
-            const record = await sendForReapproval(approvalClient(true), body as never);
-            invalidate();
-            return json({ record, ...approvalState() });
-          }
-          if (action === 'approved/reapprove') {
-            if (body.confirm !== true) return json({error:'Confirm the re-approval first.'},400);
-            const record = await reapproveApproved(approvalClient(true), body as never);
+          if (action === 'approved/send-back' || action === 'approved/reapprove') {
+            // An older tab may have confirmed the tour update before it included mandatory deallocation.
+            if (body.confirm !== true || body.confirmDeallocation !== true) {
+              return json({error:'Confirm deallocation of all rooms and Ziyarat schedules in NKERP before re-approval. Reload the page if you do not see the confirmation.'},400);
+            }
+            const reopen = action === 'approved/send-back' ? sendForReapproval : reapproveApproved;
+            const record = await reopen(approvalClient(true), body as never);
             invalidate();
             return json({ record, ...approvalState() });
           }

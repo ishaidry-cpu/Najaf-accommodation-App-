@@ -43,7 +43,7 @@ export const sendChatToNkerp = (id: number, message: string, by?: string) =>
 export const reloadTourChat = (id: number) => call<ApprovalState>('/chat-read', { id });
 export const searchApprovedTours = (refresh = false) => call<ApprovalState>('/approved/search', { refresh });
 export const sendTourForReapproval = (id: number, remark: string, by?: string) =>
-  call<ApprovalState & { record: ApprovalRecord }>('/approved/send-back', { id, remark, by, confirm: true });
+  call<ApprovalState & { record: ApprovalRecord }>('/approved/send-back', { id, remark, by, confirm: true, confirmDeallocation: true });
 export const openApprovedTour = (id: number) => call<ApprovalState>('/approved/open', { id });
 export const reapproveApprovedTour = (id: number, segments: Segment[], modifiedOn: string, by?: string, faizApplicants?: number[]) =>
-  call<ApprovalState & { record: ApprovalRecord }>('/approved/reapprove', { id, segments, modifiedOn, by, faizApplicants, confirm: true });
+  call<ApprovalState & { record: ApprovalRecord }>('/approved/reapprove', { id, segments, modifiedOn, by, faizApplicants, confirm: true, confirmDeallocation: true });

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeBuildingName, normalizeRoomNumber } from '../src/services/storage.js';
 import type { Reservation } from '../src/types/index.js';
+import type { ApprovalRecord } from '../src/services/approvalPlanner.js';
 import { roomOn, sameRoom, stayRooms, withRoomOn } from '../src/services/roomPeriods.js';
 import { SUBVENUE_ARRIVAL_TIME, SUBVENUE_DEPARTURE_TIME } from '../src/services/stayTimes.js';
 import { nkerpLogin } from './nkerp-sync/credentials.js';
@@ -113,6 +114,10 @@ const daysApart = (a: Reservation, b: Reservation) =>
 export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) {
   return transaction(() => {
     const history = new Set(read<Record<string,string>[]>('history',[]).map(row => JSON.stringify([norm(row['Tour ID']),str(row.ITS)])));
+    // A Tour Admin reset belongs to NKERP only. The minute pull can run even while that write is in flight.
+    // Empty schedules and partial results during re-approval must never overwrite the portal's saved rooms.
+    const resets = new Map(Object.values(read<Record<string, ApprovalRecord>>('approval-records', {}))
+      .filter(r => r.reopen?.deallocation).map(r => [norm(r.ref), r]));
     // A stay is known by tour, person and arrival; the person is their ITS, or their name when they have none.
     const current = new Map<string, StoredReservation>();
     const keyOf = new Map<StoredReservation, string>();
@@ -190,12 +195,17 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
     const matched = new Set(matches.map(([, previous]) => previous));
     if (incoming.length) for (const [key, r] of current) {
       if (!r.nkerpBaseline || r.nkerpDeletedAt || matched.has(r) || reported.has(stayKey(r)) || nkerpWindowOver(r, now)) continue;
+      if (resets.has(norm(r.tourRefNo)) && stayRooms(r).some(p => p.roomNumber)) continue;
       current.set(key, {...r, nkerpDeletedAt: stamp});
       changed++;
     }
     for (const [source, previous] of matches) {
       const merged: StoredReservation = previous ? {...previous} : {...source, allocationObservedOnly: true, createdAt: stamp};
       const person = byTourGuest(source);
+      const reset = resets.get(norm(source.tourRefNo));
+      const preserveRoom = reset && previous && stayRooms(previous).some(p => p.roomNumber) &&
+        (!source.roomNumber || reset.reopen?.state === 'sending' || reset.reopen?.state === 'uncertain' ||
+          reset.status === 'reapproval-pending' || reset.status === 'reapproval-reviewed');
       if (previous) {
         delete merged.nkerpDeletedAt;
         // NKERP's latest dates win over an earlier edit in the app once NKERP changes them.
@@ -207,7 +217,7 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
         }
         const canFollowNkerp = previous.allocationObservedOnly || previous.id.startsWith('nkerp-') ||
           (!previous.roomNumber && !history.has(person));
-        if (canFollowNkerp && !localFields?.some(f => ['roomNumber','building','roomPeriods'].includes(f))) {
+        if (!preserveRoom && canFollowNkerp && !localFields?.some(f => ['roomNumber','building','roomPeriods'].includes(f))) {
           merged.building = source.building;
           merged.roomNumber = source.roomNumber;
           // NKERP is asked for the last few nights only: rooms from before those are kept as last seen.
@@ -216,9 +226,9 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
           merged.roomPeriods = reported && [...earlier.map(({from,building,roomNumber}) => ({from,building,roomNumber})), ...reported];
           merged.allocationObservedOnly = true;
         }
-        if (!localFields?.includes('isUploadedToPortal')) merged.isUploadedToPortal = uploaded(merged, source, today);
+        if (!preserveRoom && !localFields?.includes('isUploadedToPortal')) merged.isUploadedToPortal = uploaded(merged, source, today);
       }
-      if (merged.allocationObservedOnly && stayRooms(merged).length === 1) {
+      if (!preserveRoom && merged.allocationObservedOnly && stayRooms(merged).length === 1) {
         const [{ building, roomNumber }] = stayRooms(merged);
         Object.assign(merged, { building, roomNumber, roomPeriods: undefined });
       }
@@ -227,12 +237,12 @@ export function reconcileNkerp(incoming: StoredReservation[], now = Date.now()) 
       // stay's time was changed in the app. nkerpDates below still records NKERP's own times.
       if (!merged.localFields?.includes('arrivalTime')) merged.arrivalTime = SUBVENUE_ARRIVAL_TIME;
       if (!merged.localFields?.includes('departureTime')) merged.departureTime = SUBVENUE_DEPARTURE_TIME;
-      merged.nkerpBaseline = source.nkerpBaseline;
+      if (!preserveRoom) merged.nkerpBaseline = source.nkerpBaseline;
       merged.nkerpDates = stayDates(source);
       merged.category ||= 'Mumineen';
       merged.groupLeadName ||= merged.applicantName;
       merged.guestLeaderName ||= merged.groupLeadName;
-      merged.roomId = inventory.find(r => r.building === merged.building && r.roomNumber === merged.roomNumber)?.id;
+      if (!preserveRoom) merged.roomId = inventory.find(r => r.building === merged.building && r.roomNumber === merged.roomNumber)?.id;
       if (JSON.stringify(previous) !== JSON.stringify(merged)) {
         merged.updatedAt = stamp;
         if (previous) current.delete(keyOf.get(previous) ?? stayKey(previous));

@@ -189,7 +189,11 @@ export interface ApprovalRecord {
   /** Every change made from the planner: the original and revised details, who, when, and the approval status. */
   revisions?: Revision[];
   /** An approved Tour ID sent back to NKERP's approval queue from the planner (approved-tour Update), never sent twice. */
-  reopen?: { state: 'sending' | 'sent' | 'refused' | 'uncertain'; at: string; modifiedOn: string; message?: string };
+  reopen?: {
+    state: 'sending' | 'sent' | 'refused' | 'uncertain'; at: string; modifiedOn: string; message?: string;
+    /** Present for updates with mandatory NKERP deallocation. Only 'sent' has passed the read-back. */
+    deallocation?: { grouped: boolean };
+  };
   /** The approver's remarks and observations, printed on the awaiting-approvals report for the Idara. */
   remarks?: { text: string; at: string; by?: string };
   history: { at: string; kind: string; note?: string; by?: string }[];
@@ -1500,14 +1504,13 @@ const itineraryOff = (a: string, b: string) => {
 const localStamp = (v: string) => { const ms = instantMs(v); return Number.isFinite(ms) ? new Date(ms + OFFSET).toISOString().slice(0, 16) : ''; };
 
 /**
- * NKERP's approved-tour Update request (Tour Admin → Approved → Update), with nothing changed: it returns the
- * Tour ID to NKERP's approval queue, where the planner then approves it again with the new dates and pax.
- * Built like the Update form: the form's values (less the fields the form drops, ModifiedOn among them), the
- * trip instants as they are, no reset of Ziyarat, transport, accommodation or Mawaid, and the current city stays.
+ * NKERP's approved-tour Update returns the Tour ID to the queue. Its confirmation sends the room and Ziyarat
+ * resets in this request (IsZiyaratCreated is the Ziyarat reset checkbox). Include grouping when NKERP lists
+ * one. Keep the trip, city stays, transport and Mawaid unchanged. There is no option to skip deallocation.
  * With `remarks` the Tour ID is only sent back for review: the form's mandatory Remarks carry the reason, which
  * NKERP keeps in the Tour History, and an unsaved itinerary does not stop it (it only blocks the approval).
  */
-export function reopenPayload(status: Record<string, any>, opts: { linkedTourId?: number; remarks?: string } = {}) {
+export function reopenPayload(status: Record<string, any>, opts: { linkedTourId?: number; remarks?: string; ziyaratGroup?: boolean } = {}) {
   const t = status;
   if (t.CurrentStatusId !== 2 || !t.IsActive || t.TimeZone !== 3) throw new Error('The tour is not approved in NKERP (or no longer active), so it cannot be reopened from the planner.');
   if (opts.linkedTourId || t.LinkTourId) throw new Error('Linked tour: change it in NKERP so the link is kept.');
@@ -1529,7 +1532,8 @@ export function reopenPayload(status: Record<string, any>, opts: { linkedTourId?
     StartDate: new Date(start).toISOString(), EndDate: new Date(end).toISOString(),
     CountryId: Number(t.CountryId) > 0 ? t.CountryId : -1, CityId: Number(t.CityId) > 0 ? t.CityId : -1,
     IsTourConverted: 0, PackageId: 0, TourId: t.Id, LinkTourId: 0, AccomodationOptionId: t.AccomodationOptionId,
-    IsZiyaratCreated: false, IsTransportChanged: false, IsZiyaratGroupReset: false, IsAccommodationChanged: false, IsMawaidChanged: false,
+    IsZiyaratCreated: true, IsZiyaratGroupReset: opts.ziyaratGroup === true, IsAccommodationChanged: true,
+    IsTransportChanged: false, IsMawaidChanged: false,
     TimeZone: 3, IsApprovedWithAccommodation: t.AccomodationOptionId === 2 ? true : t.PaxRequiredAcc > 0, IsTransportRequired: t.IsTransportRequired,
   });
   const plans = Array.isArray(t.TourSubvenuePlan) ? t.TourSubvenuePlan : [];

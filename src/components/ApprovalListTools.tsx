@@ -135,20 +135,34 @@ export const PassengersDialog: React.FC<{ tour: ApprovalTour; onClose: () => voi
   );
 };
 
+/** Reopening an approved tour always resets its NKERP schedules. There is no keep-allocations option. */
+export const DeallocationConfirmation: React.FC<{ checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }> =
+  ({ checked, disabled, onChange }) => (
+    <div className="rounded-xl bg-amber-50 ring-1 ring-inset ring-amber-300 px-4 pt-3 pb-1.5 text-sm leading-relaxed text-amber-950">
+      <p>NKERP will deallocate <strong>all rooms and Ziyarat schedules</strong> for this Tour ID, including grouped schedules. Room allocations in this portal will stay unchanged.</p>
+      <label className="flex min-h-10 items-center gap-2.5 cursor-pointer font-semibold">
+        <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} disabled={disabled} required
+          className="w-4 h-4 shrink-0 accent-brand-700" />
+        I confirm deallocation in NKERP.
+      </label>
+    </div>
+  );
+
 /** Send an approved Tour ID back for re-approval: the reason is required, and is kept if NKERP refuses. */
 export const SendBackDialog: React.FC<{ tour: ApprovalTour; by?: string; onSend: (remark: string) => Promise<void>; onClose: () => void }> = ({ tour: t, by, onSend, onClose }) => {
   const [remark, setRemark] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const close = () => { if (!busy) onClose(); };
   useEscape(close);
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!remark.trim() || busy) return;
+    if (!remark.trim() || !confirmed || busy) return;
     setBusy(true);
     setError(null);
     try { await onSend(remark.trim()); onClose(); }
-    catch (err) { setError(err instanceof Error ? err.message : 'It could not be sent for re-approval.'); setBusy(false); }
+    catch (err) { setError(err instanceof Error ? err.message : 'It could not be sent for re-approval.'); setConfirmed(false); setBusy(false); }
   };
   return (
     <div className={`${modalScrim} !z-[80]`} role="dialog" aria-modal="true" aria-label={`Send ${t.ref} for re-approval`}>
@@ -166,13 +180,14 @@ export const SendBackDialog: React.FC<{ tour: ApprovalTour; by?: string; onSend:
             <textarea autoFocus required rows={3} maxLength={500} value={remark} onChange={e => setRemark(e.target.value)} disabled={busy}
               placeholder="For example: Najaf is over the limit on 12 Dec, review the city dates" className={`${field} !h-auto py-2 leading-relaxed resize-y`} />
           </label>
-          <p className="text-[13px] leading-relaxed text-stone-600">NKERP takes the Tour ID out of Approved and keeps the reason in its Tour History. It moves to Re-approvals with its dates, pax and approval history unchanged. Recorded as sent by <span className="font-semibold text-stone-900">{by || 'name not given'}</span>.</p>
+          <DeallocationConfirmation checked={confirmed} onChange={setConfirmed} disabled={busy} />
+          <p className="text-[13px] leading-relaxed text-stone-600">The Tour ID moves to Re-approvals only after NKERP confirms deallocation. NKERP keeps the reason in Tour History. Recorded as sent by <span className="font-semibold text-stone-900">{by || 'name not given'}</span>.</p>
           {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
         </div>
         <div className={modalFooter}>
           <button type="button" className={btn.secondary} onClick={close} disabled={busy}>Cancel</button>
-          <button type="submit" className={btn.primary} disabled={busy || !remark.trim()}>
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Repeat2 className="w-4 h-4" />}{busy ? 'Sending…' : 'Send for re-approval'}</button>
+          <button type="submit" className={btn.primary} disabled={busy || !remark.trim() || !confirmed}>
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Repeat2 className="w-4 h-4" />}{busy ? 'Checking NKERP…' : 'Send for re-approval'}</button>
         </div>
       </form>
     </div>
